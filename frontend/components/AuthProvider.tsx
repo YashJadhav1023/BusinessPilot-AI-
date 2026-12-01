@@ -34,6 +34,7 @@ interface AuthContextValue {
   api: Api;
   login(email: string, password: string, tenantId?: string): Promise<void>;
   register(body: RegisterBody): Promise<void>;
+  acceptInvite(body: { token: string; display_name: string; password: string }): Promise<void>;
   logout(): Promise<void>;
   switchTenant(tenantId: string): Promise<void>;
   reloadMe(): Promise<void>;
@@ -199,6 +200,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       },
       register: async (body) => {
         await acceptToken(await postJson("/auth/register", body));
+      },
+      acceptInvite: async (body) => {
+        await acceptToken(await postJson("/auth/accept-invite", body));
       },
       logout: async () => {
         try {
