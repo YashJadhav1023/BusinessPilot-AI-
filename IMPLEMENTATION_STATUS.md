@@ -1,0 +1,150 @@
+# Implementation status
+
+Source of truth: `BUSINESSPILOT_AI_IMPLEMENTATION_BLUEPRINT.md`. Nothing is deployed.
+Branch: `feature/m0-m2-foundation`. Last updated: 2026-12-01.
+
+## Summary
+
+| Milestone | State |
+|---|---|
+| 0. Repository and developer workflow | Done locally. GitHub repo, CI run and branch protection pending (see Blockers) |
+| 1. Infrastructure and identity | Done, except the MCP part of the isolation test (MCP is Milestone 7) |
+| 2. CRM and business profile | Done |
+| Extra (owner request): marketplace lead sources | IndiaMART done (official Pull API); TradeIndia limited until tested with a real account |
+| 3-8 | Not started |
+
+## Marketplace lead sources (owner request, 2026-12-01)
+
+- [x] `/v1/integrations`: connect IndiaMART (CRM key) or TradeIndia (User ID, Profile ID, Key);
+      list, disconnect, sync now, run history. Owner/admin only for connect/disconnect.
+- [x] Keys are AES-256-GCM encrypted with `TOKEN_ENCRYPTION_KEY`, bound to tenant + provider,
+      never returned or logged (httpx URL logging silenced; IndiaMART requires the key in the URL).
+- [x] Sync: IndiaMART window = previous end minus 5 min overlap (IndiaMART "Strategy 2"), max 7 days,
+      at most once per 5 minutes; each record becomes a lead via the same dedupe/suppression rules,
+      keyed by `UNIQUE_QUERY_ID`. Bad optional fields are dropped; unusable records are counted as skipped.
+- [x] Automatic: Celery beat every 5 minutes in production; `LEAD_SYNC_LOCAL_POLLER=true` does the
+      same inside the API for local runs (`scripts/run-local.ps1`).
+- [x] Cross-tenant scheduler path: policy `integrations_scheduler_list` (migration 0003) lists only
+      connected integrations when `app.service='lead_sync'`; each sync then runs in its tenant context.
+- [x] 10 tests: encryption binding, no plaintext at rest, sync/dedupe/overlap, 5-minute limit, bad key,
+      rate limit, network error, TradeIndia mapping, tenant isolation, scheduler path, viewer denied.
+- Not possible through official channels: searching all IndiaMART/JustDial buyers. Those APIs only give
+  the enquiries your own seller account receives. JustDial has no public seller API; leads come via
+  partner CRMs. Scraping is out of scope (blueprint 1.2 and 21.9).
+
+## Milestone 0: repository and developer workflow
+
+- [x] Git repository (`main` + feature branch). Branch protection: pending GitHub repo.
+- [x] Folder layout: `backend/`, `frontend/`, `infrastructure/`, `scripts/` (blueprint section 4).
+- [x] `.env.example` (placeholders only), `.gitignore`, `.gitattributes`, `README.md`, `CONTRIBUTING.md`.
+- [x] Lint/format/type/test: ruff, mypy, pytest (backend); ESLint, tsc, next build (frontend).
+- [x] CI `.github/workflows/ci.yml`: backend lint/types/tests on a `postgres:16` service
+      (includes migration upgrade/downgrade), pip-audit, frontend lint/types/build/npm audit,
+      `docker compose config`, both Docker image builds, gitleaks secret scan. Not run yet: no remote.
+- [x] Clean clone runs locally with a sample tenant: `scripts/dev-db.ps1` (or `.sh`),
+      `alembic upgrade head`, `python -m scripts.seed_sample` (covered by a test).
+
+## Milestone 1: infrastructure and identity
+
+- [x] `backend/Dockerfile` (non-root, uv lockfile), `frontend/Dockerfile` (multi-stage, non-root, standalone).
+- [x] `infrastructure/compose.yaml`: postgres, redis (password via env, healthcheck script), one-off
+      `migrate` job, api, worker, single scheduler, web, caddy, optional uptime-kuma. No public DB/Redis ports.
+- [x] PostgreSQL roles (`infrastructure/postgres-init/`): bootstrap superuser, migrator (owns schema),
+      app (runtime DML only). Neither is SUPERUSER or BYPASSRLS.
+- [x] `/health/live`, `/health/ready` (checks DB and Redis).
+- [x] Next.js shell: login, register, side navigation, workspace switcher, logout.
+- [x] Register / login / logout / refresh / switch workspace; `/v1/me`; `/v1/tenants` CRUD;
+      Argon2id; 15-min JWT access token; refresh token in HttpOnly SameSite=Strict cookie, stored as
+      HMAC hash, rotated on use, replay revokes the family; refresh needs header `X-BP-CSRF: 1`.
+- [x] Tenants, users, memberships with membership-aware RLS; roles owner/admin/manager/sales/marketing/viewer.
+- [x] Tenant context: `SET LOCAL app.tenant_id / app.user_id` per transaction, from the signed token
+      plus a live session + membership check. Bodies with `tenant_id` are rejected (422).
+- [x] RLS enabled and FORCED on every table; composite `(tenant_id, id)` FKs; append-only audit log.
+- [x] Isolation tests: database level, REST (every resource, reads/writes/lists/exports) and worker.
+- [ ] MCP isolation test: deferred to Milestone 7, where the blueprint builds the MCP server.
+
+## Milestone 2: CRM and business profile
+
+- [x] Business profile and industry; serviceable PIN codes (6-digit check) and regions; business rules.
+- [x] Products, variants, quantity price tiers (overlap and range checks); archive instead of delete.
+- [x] Customers and contacts; search with escaped wildcards; city/type filters; keyset pagination.
+- [x] Leads with pipeline statuses, status-change audit, pipeline counts.
+- [x] Dedupe: source reference, phone (Indian numbers normalised), email, company + city. Per tenant.
+- [x] CSV import (leads or customers) as a Celery task on the `leads` queue: row errors, in-file and
+      existing duplicates, 5 MB / 10,000-row limits, file deleted after processing.
+- [x] CSV export of leads and customers with spreadsheet-formula neutralising.
+- [x] Source/provenance fields (`source`, `source_reference`).
+- [x] Consent records (grant, withdraw) and suppression list; new or existing leads matching a
+      suppression become `suppressed`; `app/policy/contact.py::can_contact` for later messaging.
+
+## Migrations
+
+| Revision | Content |
+|---|---|
+| `0001_identity_tenancy` | RLS helper functions, tenants, users, memberships, business_profiles, user_sessions, audit_logs |
+| `0002_crm` | products, product_variants, price_lists, customers, contacts, leads, activities, consent_records, suppression_entries, import_jobs |
+| `0003_lead_sources` | integrations (encrypted credentials), workflow_runs, scheduler list policy |
+
+Applied to the local dev database (`.localdb`, port 55432). Tested: upgrade to head, downgrade to
+0001, downgrade to base, upgrade to head again. The remaining blueprint 11.1 tables (social,
+integrations, API keys, OAuth, webhooks, outbox, workflow runs) arrive with the milestones that use them.
+
+## Test results (2026-12-01, Windows, PostgreSQL 16.16, Python 3.12.16)
+
+| Check | Result |
+|---|---|
+| `uv run pytest -q` | 67 passed |
+| `uv run ruff check .` / `ruff format --check .` | clean |
+| `uv run mypy app scripts` | no issues (40 files) |
+| `pip-audit` (production deps) | no known vulnerabilities |
+| `npm run lint` / `npm run typecheck` | clean |
+| `npm run build` | passed (16 routes) |
+| Live smoke test (uvicorn + dev DB) | `/health/ready` ok, register ok, `/v1/me` ok |
+| Docker image builds, `docker compose config` | not run locally (Docker not installed); in CI |
+| OpenQodex review (separate subagent) | passed with warnings: 2 major, 7 minor; all handled below |
+
+## OpenQodex review (2026-12-01, against `0675a98`)
+
+Only 1 of 13 scanners could run on Windows (sqllint), so the review was mostly a static
+review by the subagent. CI runs gitleaks, pip-audit and npm audit.
+
+| # | Finding | Action |
+|---|---|---|
+| 1 | major: api/worker/scheduler got superuser and migrator passwords via `env_file` | Fixed: runtime services get an explicit variable list; only `migrate` gets `ALEMBIC_DATABASE_URL`. CI checks it with `jq`. |
+| 2 | major: two tabs refreshing at once looked like token theft | Fixed: 30 s reuse grace after rotation; replay after that still revokes the family. Tests both. |
+| 3 | minor: import job stuck `queued` if the broker is down | Fixed: job marked failed, file dropped, API returns 503. Test added. |
+| 4 | minor: parallel duplicate insert returned 500 | Fixed: insert in a savepoint; on a unique clash the existing lead is returned. Test added. |
+| 5 | minor: price overlap ignored validity dates | Fixed: tiers conflict only when quantities and validity periods both overlap. Test added. |
+| 6 | minor: register returns 409 for a used email (account enumeration) | Accepted for now. A real fix needs email verification (Milestone 4 email) plus rate limits (Milestone 7). Login does not leak. |
+| 7 | minor: passwords were whitespace-trimmed | Fixed: passwords are used exactly as typed. Test added. |
+| 8-9 | minor: dev scripts used `Get-Random` for secrets | Fixed: cryptographic RNG. Existing local dev secrets were made before the fix; delete `.localdb` to regenerate (dev only, loopback). |
+
+Four scanner candidates (ruff config, two `noqa` lines, a test subprocess call) were checked and are false positives.
+
+## Decisions and deviations from the blueprint
+
+1. **Separate migrator and app roles.** The blueprint uses one role for both. Here the runtime role
+   owns no tables, so even SQL injection cannot `ALTER`/`DISABLE` RLS or `TRUNCATE`. The init
+   script also uses `ALTER DEFAULT PRIVILEGES FOR ROLE <migrator>`; without `FOR ROLE` the
+   blueprint's grants would not apply to migrated tables.
+2. **PyJWT instead of Authlib** for access tokens (Authlib's JOSE module is deprecated). OAuth 2.1
+   for MCP (Milestone 7) still needs a reviewed authorization server.
+3. **CSRF**: custom header + SameSite=Strict + strict CORS instead of a double-submit cookie,
+   because app and api are on different hosts.
+4. **API served by `uvicorn app.main:create_app --factory`** so settings load at startup, not import.
+5. **Import jobs** are enqueued after commit, not through the outbox table. The outbox (and its
+   cross-tenant dispatcher service path) is added with scheduled publishing in Milestones 5-6.
+6. **Login rate limiting** is not built yet; it lands with the rate-limit work in Milestone 7.
+   Until then, keep the API off the public internet.
+
+## Blockers / needs the owner
+
+- GitHub: [YashJadhav1023/BusinessPilot-AI-](https://github.com/YashJadhav1023/BusinessPilot-AI-)
+  (public). Commits are authored with the machine's global git identity.
+- Docker is not installed on the dev PC, so image builds and `docker compose config` are checked in CI only.
+
+## Next tasks
+
+1. Get CI green on the pull request, then enable branch protection on `main`.
+2. Owner merges the pull request.
+3. Milestone 3: LLM provider interface, structured generation, lead scoring, drafting, budgets.

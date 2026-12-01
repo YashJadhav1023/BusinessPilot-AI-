@@ -1,0 +1,16 @@
+# TLS termination and reverse proxy (blueprint 6.2).
+# The mcp host is added with the MCP server in Milestone 7.
+{$APP_DOMAIN} {
+    encode zstd gzip
+    header Strict-Transport-Security "max-age=31536000; includeSubDomains"
+    reverse_proxy web:3000
+}
+
+{$API_DOMAIN} {
+    encode zstd gzip
+    header Strict-Transport-Security "max-age=31536000; includeSubDomains"
+    request_body {
+        max_size 6MB
+    }
+    reverse_proxy api:8000
+}
