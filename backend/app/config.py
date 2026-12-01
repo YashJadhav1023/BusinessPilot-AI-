@@ -45,6 +45,23 @@ class Settings(BaseSettings):
     # Local runs without Celery beat: poll connected lead sources from inside the API.
     LEAD_SYNC_LOCAL_POLLER: bool = False
 
+    # AI provider (Milestone 3). "disabled" until the owner chooses a provider and key.
+    # openai_compatible covers OpenAI, Gemini (https://generativelanguage.googleapis.com/v1beta/openai)
+    # and other OpenAI-compatible APIs. "fake" is for tests and demos; it calls nothing.
+    LLM_PROVIDER: str = "disabled"
+    LLM_API_KEY: str = ""
+    LLM_BASE_URL: str = "https://api.openai.com/v1"
+    LLM_MODEL: str = ""
+    LLM_TIMEOUT_SECONDS: float = 45
+    LLM_MAX_RETRIES: int = 2
+    LLM_MONTHLY_BUDGET_INR: float = 1000
+    LLM_DAILY_BUDGET_INR: float = 50
+    # Price per million tokens, in INR, for cost metering. Set from the provider's price list.
+    LLM_INPUT_COST_PER_MTOK_INR: float = 0
+    LLM_OUTPUT_COST_PER_MTOK_INR: float = 0
+    # Off by default: phone numbers and emails are not sent to the AI provider.
+    LLM_SHARE_CONTACT_DETAILS: bool = False
+
     @property
     def cors_origins(self) -> list[str]:
         return [o.strip() for o in self.CORS_ALLOWED_ORIGINS.split(",") if o.strip()]

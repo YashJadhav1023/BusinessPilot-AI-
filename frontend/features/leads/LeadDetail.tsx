@@ -8,6 +8,7 @@ import { describeError, emptyToNull } from "@/lib/api";
 import { useResource } from "@/lib/hooks";
 import { LEAD_STATUSES, type Lead } from "@/lib/types";
 import { ActivityPanel } from "./ActivityPanel";
+import { AIPanel } from "./AIPanel";
 import { ConsentPanel } from "./ConsentPanel";
 
 export function LeadDetail({ id }: { id: string }) {
@@ -26,7 +27,8 @@ export function LeadDetail({ id }: { id: string }) {
         <>
           <LeadEditForm key={lead.updated_at} lead={lead} onSaved={setData} />
           <div className="two-col">
-            <ActivityPanel leadId={lead.id} />
+            <AIPanel leadId={lead.id} />
+      <ActivityPanel leadId={lead.id} />
             <ConsentPanel leadId={lead.id} />
           </div>
         </>

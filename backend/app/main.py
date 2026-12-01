@@ -11,6 +11,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
+from app.ai.providers import build_provider
+from app.ai.routes import router as ai_router
 from app.auth.routes import router as auth_router
 from app.config import Settings, get_settings
 from app.crm.compliance import router as compliance_router
@@ -51,6 +53,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.settings = settings
         app.state.db = Database(settings.DATABASE_URL)
+        app.state.llm_provider = build_provider(settings)
         poller: asyncio.Task[None] | None = None
         if settings.LEAD_SYNC_LOCAL_POLLER and not settings.is_production:
             poller = asyncio.create_task(_local_lead_poller(app))
@@ -130,6 +133,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         compliance_router,
         integrations_router,
         members_router,
+        ai_router,
     ):
         app.include_router(router)
     return app

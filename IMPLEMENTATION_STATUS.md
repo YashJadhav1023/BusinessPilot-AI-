@@ -11,7 +11,41 @@ Branch: `feature/m0-m2-foundation`. Last updated: 2026-12-01.
 | 1. Infrastructure and identity | Done, except the MCP part of the isolation test (MCP is Milestone 7) |
 | 2. CRM and business profile | Done |
 | Extra (owner request): marketplace lead sources | IndiaMART done (official Pull API); TradeIndia limited until tested with a real account |
-| 3-8 | Not started |
+| Milestone 1 hardening: staff invites, roles, login throttle | Done |
+| 3. AI service and lead qualification | Done in code; AI is off until the owner picks a provider and key |
+| 4-8 | Not started |
+
+## Milestone 1 hardening (branch `feature/m1-hardening-m3-ai`)
+
+- [x] `/v1/members`: list, invite (link shown once, token stored as HMAC, 72 h expiry), change
+      role, remove. Owner role never granted/changed here; only the owner grants admin.
+      Removal and role change apply on the next request.
+- [x] `/v1/auth/accept-invite`: new users set a password; existing users must enter theirs.
+- [x] Login throttle in PostgreSQL: 5 failures per email+IP or 20 per email in 15 min lock for
+      15 min (429 + Retry-After). Keys are HMACs; emails are not stored in the throttle table.
+- [x] Dashboard: Team page, accept-invite page. 7 tests.
+- Invitation emails are not sent yet (Milestone 4); the owner copies the link.
+
+## Milestone 3: AI service and lead qualification
+
+- [x] Provider adapter (`app/ai/providers.py`): OpenAI-compatible JSON mode (works for OpenAI and
+      Gemini's OpenAI endpoint), bounded retries with jitter; FakeProvider for tests. Replies are
+      never logged, only their length.
+- [x] Orchestrator: budget check (daily/monthly INR caps per tenant), Pydantic validation of every
+      reply, metering to `ai_usage` (no prompt/reply text stored), customer text fenced in
+      `<customer_data>` with tag-like text neutralised, fixed security rules in the system prompt.
+- [x] Lead qualification: deterministic, explained points (enquiry source, phone, contact, service
+      area by PIN/region, target customer type) plus AI intent signals that count only when the
+      AI quotes the lead's own notes; AI effect capped at ±20. Unknowns listed, never guessed.
+      Suppressed leads score 0. Works rules-only when AI is off or over budget.
+- [x] Lead summary and message drafts. Drafts are never sent; they carry `can_send` from the
+      consent/suppression policy; drafts that state a price not in the price list are discarded.
+- [x] Quote drafts are pure code from valid price tiers; the request cannot carry a price;
+      GST and unknown delivery are stated as notes.
+- [x] Phone and email are not sent to the AI provider unless `LLM_SHARE_CONTACT_DETAILS=true`.
+- [x] Dashboard: AI panel on the lead page. 10 tests (injection, fake prices, budget, isolation,
+      invalid output, adapter retry).
+- Owner decision needed: provider, model and price per token (`.env.example`, AI section).
 
 ## Marketplace lead sources (owner request, 2026-12-01)
 
@@ -84,6 +118,8 @@ Branch: `feature/m0-m2-foundation`. Last updated: 2026-12-01.
 | `0001_identity_tenancy` | RLS helper functions, tenants, users, memberships, business_profiles, user_sessions, audit_logs |
 | `0002_crm` | products, product_variants, price_lists, customers, contacts, leads, activities, consent_records, suppression_entries, import_jobs |
 | `0003_lead_sources` | integrations (encrypted credentials), workflow_runs, scheduler list policy |
+| `0004_invites_throttle` | invitations (token-hash lookup), login_throttle |
+| `0005_ai_usage` | ai_usage metering for budget caps |
 
 Applied to the local dev database (`.localdb`, port 55432). Tested: upgrade to head, downgrade to
 0001, downgrade to base, upgrade to head again. The remaining blueprint 11.1 tables (social,
@@ -93,7 +129,7 @@ integrations, API keys, OAuth, webhooks, outbox, workflow runs) arrive with the 
 
 | Check | Result |
 |---|---|
-| `uv run pytest -q` | 67 passed |
+| `uv run pytest -q` | 84 passed |
 | `uv run ruff check .` / `ruff format --check .` | clean |
 | `uv run mypy app scripts` | no issues (40 files) |
 | `pip-audit` (production deps) | no known vulnerabilities |
