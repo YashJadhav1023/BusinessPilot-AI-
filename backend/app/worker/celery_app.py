@@ -13,12 +13,23 @@ celery_app = Celery(
     "businesspilot",
     broker=settings.CELERY_BROKER_URL,
     backend=settings.CELERY_RESULT_BACKEND or None,
-    include=["app.worker.tasks.leads"],
+    include=["app.worker.tasks.leads", "app.worker.tasks.lead_sources"],
 )
 celery_app.conf.update(
     task_default_queue="default",
     task_queues=[Queue(name) for name in QUEUES],
-    task_routes={"app.worker.tasks.leads.*": {"queue": "leads"}},
+    task_routes={
+        "app.worker.tasks.leads.*": {"queue": "leads"},
+        "app.worker.tasks.lead_sources.*": {"queue": "leads"},
+    },
+    # One beat process (compose `scheduler`) triggers the marketplace sync.
+    beat_schedule={
+        "sync-marketplace-leads": {
+            "task": "app.worker.tasks.lead_sources.sync_all_sources",
+            "schedule": float(settings.LEAD_SYNC_INTERVAL_SECONDS),
+            "options": {"expires": settings.LEAD_SYNC_INTERVAL_SECONDS - 10},
+        }
+    },
     task_always_eager=settings.CELERY_TASK_ALWAYS_EAGER,
     task_eager_propagates=True,
     task_acks_late=True,

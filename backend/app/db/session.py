@@ -35,6 +35,7 @@ class Database:
         user_id: UUID | None = None,
         lookup_email: str | None = None,
         refresh_token_hash: str | None = None,
+        service: str | None = None,
     ) -> AsyncIterator[AsyncSession]:
         """Open one transaction with SET LOCAL RLS context; commit on success."""
         async with self._sessions() as session, session.begin():
@@ -44,6 +45,7 @@ class Database:
                 user_id=user_id,
                 lookup_email=lookup_email,
                 refresh_token_hash=refresh_token_hash,
+                service=service,
             )
             yield session
 

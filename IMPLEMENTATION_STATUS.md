@@ -10,7 +10,27 @@ Branch: `feature/m0-m2-foundation`. Last updated: 2026-12-01.
 | 0. Repository and developer workflow | Done locally. GitHub repo, CI run and branch protection pending (see Blockers) |
 | 1. Infrastructure and identity | Done, except the MCP part of the isolation test (MCP is Milestone 7) |
 | 2. CRM and business profile | Done |
+| Extra (owner request): marketplace lead sources | IndiaMART done (official Pull API); TradeIndia limited until tested with a real account |
 | 3-8 | Not started |
+
+## Marketplace lead sources (owner request, 2026-12-01)
+
+- [x] `/v1/integrations`: connect IndiaMART (CRM key) or TradeIndia (User ID, Profile ID, Key);
+      list, disconnect, sync now, run history. Owner/admin only for connect/disconnect.
+- [x] Keys are AES-256-GCM encrypted with `TOKEN_ENCRYPTION_KEY`, bound to tenant + provider,
+      never returned or logged (httpx URL logging silenced; IndiaMART requires the key in the URL).
+- [x] Sync: IndiaMART window = previous end minus 5 min overlap (IndiaMART "Strategy 2"), max 7 days,
+      at most once per 5 minutes; each record becomes a lead via the same dedupe/suppression rules,
+      keyed by `UNIQUE_QUERY_ID`. Bad optional fields are dropped; unusable records are counted as skipped.
+- [x] Automatic: Celery beat every 5 minutes in production; `LEAD_SYNC_LOCAL_POLLER=true` does the
+      same inside the API for local runs (`scripts/run-local.ps1`).
+- [x] Cross-tenant scheduler path: policy `integrations_scheduler_list` (migration 0003) lists only
+      connected integrations when `app.service='lead_sync'`; each sync then runs in its tenant context.
+- [x] 10 tests: encryption binding, no plaintext at rest, sync/dedupe/overlap, 5-minute limit, bad key,
+      rate limit, network error, TradeIndia mapping, tenant isolation, scheduler path, viewer denied.
+- Not possible through official channels: searching all IndiaMART/JustDial buyers. Those APIs only give
+  the enquiries your own seller account receives. JustDial has no public seller API; leads come via
+  partner CRMs. Scraping is out of scope (blueprint 1.2 and 21.9).
 
 ## Milestone 0: repository and developer workflow
 
@@ -63,6 +83,7 @@ Branch: `feature/m0-m2-foundation`. Last updated: 2026-12-01.
 |---|---|
 | `0001_identity_tenancy` | RLS helper functions, tenants, users, memberships, business_profiles, user_sessions, audit_logs |
 | `0002_crm` | products, product_variants, price_lists, customers, contacts, leads, activities, consent_records, suppression_entries, import_jobs |
+| `0003_lead_sources` | integrations (encrypted credentials), workflow_runs, scheduler list policy |
 
 Applied to the local dev database (`.localdb`, port 55432). Tested: upgrade to head, downgrade to
 0001, downgrade to base, upgrade to head again. The remaining blueprint 11.1 tables (social,
@@ -72,7 +93,7 @@ integrations, API keys, OAuth, webhooks, outbox, workflow runs) arrive with the 
 
 | Check | Result |
 |---|---|
-| `uv run pytest -q` | 57 passed |
+| `uv run pytest -q` | 67 passed |
 | `uv run ruff check .` / `ruff format --check .` | clean |
 | `uv run mypy app scripts` | no issues (40 files) |
 | `pip-audit` (production deps) | no known vulnerabilities |

@@ -1,5 +1,7 @@
 """FastAPI application factory."""
 
+import asyncio
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -15,20 +17,45 @@ from app.crm.compliance import router as compliance_router
 from app.crm.customers import router as customers_router
 from app.crm.products import router as products_router
 from app.db.session import Database
+from app.lead_sources.routes import router as integrations_router
+from app.lead_sources.service import sync_all
 from app.leads.routes import router as leads_router
 from app.tenants.routes import router as tenants_router
 
 log = structlog.get_logger(__name__)
 
 
+async def _local_lead_poller(app: FastAPI) -> None:
+    """Development stand-in for Celery beat: sync connected lead sources periodically."""
+    settings: Settings = app.state.settings
+    while True:
+        try:
+            totals = await sync_all(
+                app.state.db, settings, getattr(app.state, "lead_source_transport", None)
+            )
+            if totals["integrations"]:
+                log.info("local_lead_poll", **totals)
+        except Exception:
+            log.exception("local_lead_poll_failed")
+        await asyncio.sleep(settings.LEAD_SYNC_INTERVAL_SECONDS)
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
+
+    # httpx logs full request URLs at INFO; IndiaMART puts the API key in the URL.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.settings = settings
         app.state.db = Database(settings.DATABASE_URL)
+        poller: asyncio.Task[None] | None = None
+        if settings.LEAD_SYNC_LOCAL_POLLER and not settings.is_production:
+            poller = asyncio.create_task(_local_lead_poller(app))
         yield
+        if poller:
+            poller.cancel()
         await app.state.db.dispose()
 
     app = FastAPI(
@@ -100,6 +127,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         customers_router,
         leads_router,
         compliance_router,
+        integrations_router,
     ):
         app.include_router(router)
     return app

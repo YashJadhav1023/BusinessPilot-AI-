@@ -16,6 +16,7 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
     "crm:export": {"owner", "admin", "manager"},
     "consent:write": {"owner", "admin", "manager", "sales"},
     "suppression:write": {"owner", "admin", "manager"},
+    "integrations:manage": {"owner", "admin"},
 }
 
 

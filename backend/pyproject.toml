@@ -21,6 +21,7 @@ dependencies = [
     "orjson>=3.10",
     "structlog>=24.4",
     "httpx>=0.28",
+    "cryptography>=44",
 ]
 
 [dependency-groups]

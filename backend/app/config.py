@@ -34,6 +34,14 @@ class Settings(BaseSettings):
     MAX_IMPORT_BYTES: int = 5 * 1024 * 1024
     MAX_IMPORT_ROWS: int = 10_000
 
+    # Base64 of 32 random bytes. Encrypts marketplace API keys at rest (AES-256-GCM).
+    TOKEN_ENCRYPTION_KEY: str = ""
+    INDIAMART_API_URL: str = "https://mapi.indiamart.com/wservce/crm/crmListing/v2/"
+    TRADEINDIA_API_URL: str = "https://www.tradeindia.com/utils/my_inquiry.html"
+    LEAD_SYNC_INTERVAL_SECONDS: int = 300  # IndiaMART allows one call per 5 minutes
+    # Local runs without Celery beat: poll connected lead sources from inside the API.
+    LEAD_SYNC_LOCAL_POLLER: bool = False
+
     @property
     def cors_origins(self) -> list[str]:
         return [o.strip() for o in self.CORS_ALLOWED_ORIGINS.split(",") if o.strip()]
@@ -45,7 +53,13 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def _refuse_placeholders_in_production(self) -> "Settings":
         if self.is_production:
-            for name in ("DATABASE_URL", "APP_SECRET_KEY", "JWT_SIGNING_KEY", "REDIS_URL"):
+            for name in (
+                "DATABASE_URL",
+                "APP_SECRET_KEY",
+                "JWT_SIGNING_KEY",
+                "REDIS_URL",
+                "TOKEN_ENCRYPTION_KEY",
+            ):
                 if _PLACEHOLDER_MARKER in getattr(self, name):
                     raise ValueError(f"{name} still holds a placeholder value")
             if not self.AUTH_COOKIE_SECURE:

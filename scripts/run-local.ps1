@@ -29,6 +29,13 @@ if (-not (Test-Path $secretsFile)) {
     @{ app = (& $new); jwt = (& $new) } | ConvertTo-Json | Set-Content -Encoding ascii $secretsFile
 }
 $secrets = Get-Content -Raw $secretsFile | ConvertFrom-Json
+if (-not $secrets.token) {
+    # 32 random bytes, base64: encrypts IndiaMART/TradeIndia keys at rest.
+    $bytes = New-Object byte[] 32
+    [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+    $secrets | Add-Member -NotePropertyName token -NotePropertyValue ([Convert]::ToBase64String($bytes))
+    $secrets | ConvertTo-Json | Set-Content -Encoding ascii $secretsFile
+}
 
 Get-Content (Join-Path $local 'dev.env') | ForEach-Object {
     $k, $v = $_ -split '=', 2
@@ -37,6 +44,8 @@ Get-Content (Join-Path $local 'dev.env') | ForEach-Object {
 $env:APP_ENV = 'development'
 $env:APP_SECRET_KEY = $secrets.app
 $env:JWT_SIGNING_KEY = $secrets.jwt
+$env:TOKEN_ENCRYPTION_KEY = $secrets.token
+$env:LEAD_SYNC_LOCAL_POLLER = 'true'      # pull IndiaMART/TradeIndia leads every 5 minutes
 # Use 127.0.0.1 everywhere: "localhost" can resolve to IPv6 (::1) on Windows, and the
 # dashboard and API must be the same site for the SameSite=Strict login cookie.
 $apiUrl = 'http://127.0.0.1:8000'
