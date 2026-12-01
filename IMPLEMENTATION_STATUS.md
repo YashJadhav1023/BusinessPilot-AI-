@@ -1,0 +1,111 @@
+# Implementation status
+
+Source of truth: `BUSINESSPILOT_AI_IMPLEMENTATION_BLUEPRINT.md`. Nothing is deployed.
+Branch: `feature/m0-m2-foundation`. Last updated: 2026-12-01.
+
+## Summary
+
+| Milestone | State |
+|---|---|
+| 0. Repository and developer workflow | Done locally. GitHub repo, CI run and branch protection pending (see Blockers) |
+| 1. Infrastructure and identity | Done, except the MCP part of the isolation test (MCP is Milestone 7) |
+| 2. CRM and business profile | Done |
+| 3-8 | Not started |
+
+## Milestone 0: repository and developer workflow
+
+- [x] Git repository (`main` + feature branch). Branch protection: pending GitHub repo.
+- [x] Folder layout: `backend/`, `frontend/`, `infrastructure/`, `scripts/` (blueprint section 4).
+- [x] `.env.example` (placeholders only), `.gitignore`, `.gitattributes`, `README.md`, `CONTRIBUTING.md`.
+- [x] Lint/format/type/test: ruff, mypy, pytest (backend); ESLint, tsc, next build (frontend).
+- [x] CI `.github/workflows/ci.yml`: backend lint/types/tests on a `postgres:16` service
+      (includes migration upgrade/downgrade), pip-audit, frontend lint/types/build/npm audit,
+      `docker compose config`, both Docker image builds, gitleaks secret scan. Not run yet: no remote.
+- [x] Clean clone runs locally with a sample tenant: `scripts/dev-db.ps1` (or `.sh`),
+      `alembic upgrade head`, `python -m scripts.seed_sample` (covered by a test).
+
+## Milestone 1: infrastructure and identity
+
+- [x] `backend/Dockerfile` (non-root, uv lockfile), `frontend/Dockerfile` (multi-stage, non-root, standalone).
+- [x] `infrastructure/compose.yaml`: postgres, redis (password via env, healthcheck script), one-off
+      `migrate` job, api, worker, single scheduler, web, caddy, optional uptime-kuma. No public DB/Redis ports.
+- [x] PostgreSQL roles (`infrastructure/postgres-init/`): bootstrap superuser, migrator (owns schema),
+      app (runtime DML only). Neither is SUPERUSER or BYPASSRLS.
+- [x] `/health/live`, `/health/ready` (checks DB and Redis).
+- [x] Next.js shell: login, register, side navigation, workspace switcher, logout.
+- [x] Register / login / logout / refresh / switch workspace; `/v1/me`; `/v1/tenants` CRUD;
+      Argon2id; 15-min JWT access token; refresh token in HttpOnly SameSite=Strict cookie, stored as
+      HMAC hash, rotated on use, replay revokes the family; refresh needs header `X-BP-CSRF: 1`.
+- [x] Tenants, users, memberships with membership-aware RLS; roles owner/admin/manager/sales/marketing/viewer.
+- [x] Tenant context: `SET LOCAL app.tenant_id / app.user_id` per transaction, from the signed token
+      plus a live session + membership check. Bodies with `tenant_id` are rejected (422).
+- [x] RLS enabled and FORCED on every table; composite `(tenant_id, id)` FKs; append-only audit log.
+- [x] Isolation tests: database level, REST (every resource, reads/writes/lists/exports) and worker.
+- [ ] MCP isolation test: deferred to Milestone 7, where the blueprint builds the MCP server.
+
+## Milestone 2: CRM and business profile
+
+- [x] Business profile and industry; serviceable PIN codes (6-digit check) and regions; business rules.
+- [x] Products, variants, quantity price tiers (overlap and range checks); archive instead of delete.
+- [x] Customers and contacts; search with escaped wildcards; city/type filters; keyset pagination.
+- [x] Leads with pipeline statuses, status-change audit, pipeline counts.
+- [x] Dedupe: source reference, phone (Indian numbers normalised), email, company + city. Per tenant.
+- [x] CSV import (leads or customers) as a Celery task on the `leads` queue: row errors, in-file and
+      existing duplicates, 5 MB / 10,000-row limits, file deleted after processing.
+- [x] CSV export of leads and customers with spreadsheet-formula neutralising.
+- [x] Source/provenance fields (`source`, `source_reference`).
+- [x] Consent records (grant, withdraw) and suppression list; new or existing leads matching a
+      suppression become `suppressed`; `app/policy/contact.py::can_contact` for later messaging.
+
+## Migrations
+
+| Revision | Content |
+|---|---|
+| `0001_identity_tenancy` | RLS helper functions, tenants, users, memberships, business_profiles, user_sessions, audit_logs |
+| `0002_crm` | products, product_variants, price_lists, customers, contacts, leads, activities, consent_records, suppression_entries, import_jobs |
+
+Applied to the local dev database (`.localdb`, port 55432). Tested: upgrade to head, downgrade to
+0001, downgrade to base, upgrade to head again. The remaining blueprint 11.1 tables (social,
+integrations, API keys, OAuth, webhooks, outbox, workflow runs) arrive with the milestones that use them.
+
+## Test results (2026-12-01, Windows, PostgreSQL 16.16, Python 3.12.16)
+
+| Check | Result |
+|---|---|
+| `uv run pytest -q` | 52 passed |
+| `uv run ruff check .` / `ruff format --check .` | clean |
+| `uv run mypy app scripts` | no issues (40 files) |
+| `pip-audit` (production deps) | no known vulnerabilities |
+| `npm run lint` / `npm run typecheck` | clean |
+| `npm run build` | passed (16 routes) |
+| Live smoke test (uvicorn + dev DB) | `/health/ready` ok, register ok, `/v1/me` ok |
+| Docker image builds, `docker compose config` | not run locally (Docker not installed); in CI |
+| OpenQodex review | pending (queued) |
+
+## Decisions and deviations from the blueprint
+
+1. **Separate migrator and app roles.** The blueprint uses one role for both. Here the runtime role
+   owns no tables, so even SQL injection cannot `ALTER`/`DISABLE` RLS or `TRUNCATE`. The init
+   script also uses `ALTER DEFAULT PRIVILEGES FOR ROLE <migrator>`; without `FOR ROLE` the
+   blueprint's grants would not apply to migrated tables.
+2. **PyJWT instead of Authlib** for access tokens (Authlib's JOSE module is deprecated). OAuth 2.1
+   for MCP (Milestone 7) still needs a reviewed authorization server.
+3. **CSRF**: custom header + SameSite=Strict + strict CORS instead of a double-submit cookie,
+   because app and api are on different hosts.
+4. **API served by `uvicorn app.main:create_app --factory`** so settings load at startup, not import.
+5. **Import jobs** are enqueued after commit, not through the outbox table. The outbox (and its
+   cross-tenant dispatcher service path) is added with scheduled publishing in Milestones 5-6.
+6. **Login rate limiting** is not built yet; it lands with the rate-limit work in Milestone 7.
+   Until then, keep the API off the public internet.
+
+## Blockers / needs the owner
+
+- GitHub: push and branch protection use account `YashJadhav1023` (owner's choice). Commits are
+  authored with the machine's global git identity.
+- Docker is not installed on the dev PC, so image builds and `docker compose config` are checked in CI only.
+
+## Next tasks
+
+1. Finish the OpenQodex review and fix or answer every finding.
+2. Push the branch, open a PR, get CI green, enable branch protection on `main`.
+3. Milestone 3: LLM provider interface, structured generation, lead scoring, drafting, budgets.
