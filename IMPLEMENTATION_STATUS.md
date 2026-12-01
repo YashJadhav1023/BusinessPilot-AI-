@@ -27,7 +27,17 @@ Branch: `feature/m0-m2-foundation`. Last updated: 2026-12-01.
 - [x] Consent recorded only when the visitor ticks WhatsApp/email boxes, with the form as evidence.
 - [x] Spam: hidden honeypot field, 10 submissions per IP per form per 15 minutes, length limits,
       phone or email required. Page sends a strict CSP and escapes all text.
-- [x] Optional redirect to the owner's thank-you page (http/https URLs only). 8 tests.
+- [x] Optional redirect to the owner's thank-you page (http/https URLs only). 11 tests.
+
+OpenQodex review 3 (change `16b8a5f7e2d7`, separate subagent; no scanner could run on Windows):
+
+| # | Finding | Action |
+|---|---|---|
+| 1 | major: a visitor matching an existing lead by company+city could grant WhatsApp consent for that lead's real number | Fixed: consent is saved only when the lead holds the exact phone/email the visitor typed; the visitor's details go on the lead's timeline instead. Test added. |
+| 2 | minor: `PATCH {"active": null}` gave 500 | Fixed: 422 via `PatchModel`. |
+| 3 | possible: single opt-in; anyone can tick consent for someone else's number | Accepted for now: double opt-in (confirm by WhatsApp reply) comes with Milestone 4 messaging. |
+| 4 | possible: unknown form keys wrote throttle rows | Fixed: the key is checked before anything is written. |
+| 5 | possible: submission counter lost updates | Fixed: atomic SQL increment. |
 
 ## Milestone 1 hardening (branch `feature/m1-hardening-m3-ai`)
 
@@ -162,7 +172,7 @@ integrations, API keys, OAuth, webhooks, outbox, workflow runs) arrive with the 
 
 | Check | Result |
 |---|---|
-| `uv run pytest -q` | 106 passed |
+| `uv run pytest -q` | 109 passed |
 | `uv run ruff check .` / `ruff format --check .` | clean |
 | `uv run mypy app scripts` | no issues (40 files) |
 | `pip-audit` (production deps) | no known vulnerabilities |

@@ -17,11 +17,12 @@ from datetime import UTC, datetime
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, ValidationError
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from app.audit import record
 from app.auth import throttle
 from app.auth.identity import Identity
+from app.common.patch import PatchModel
 from app.config import Settings
 from app.crm.normalize import normalize_email, normalize_phone
 from app.db.models import Activity, BusinessProfile, ConsentRecord, EnquiryForm
@@ -45,8 +46,8 @@ class FormIn(BaseModel):
     thank_you_url: HttpUrl | None = None
 
 
-class FormPatch(BaseModel):
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+class FormPatch(PatchModel):
+    not_nullable = ("name", "active")  # finding 2: explicit null is a 422, not a 500
     name: str | None = Field(default=None, min_length=1, max_length=80)
     thank_you_url: HttpUrl | None = None
     active: bool | None = None
@@ -211,8 +212,6 @@ async def patch_form(
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Form not found")
         changes = data.model_dump(exclude_unset=True)
         for key, value in changes.items():
-            if key == "name" and value is None:
-                continue
             setattr(form, key, str(value) if key == "thank_you_url" and value else value)
         await session.flush()
         await record(
@@ -256,6 +255,8 @@ async def submit_form(
     settings: Settings = Depends(get_settings_dep),
 ) -> Response:
     key = key[:64]
+    # Unknown or inactive keys stop here, before anything is written (review finding 4).
+    tenant_id, form_id, business, thanks = await _find(db, key)
     ip = request.client.host if request.client else "-"
     limit = throttle.ThrottleKey(
         throttle.keys_for(settings, f"form:{key}", ip)[0].key_hash,
@@ -266,7 +267,6 @@ async def submit_form(
             status.HTTP_429_TOO_MANY_REQUESTS,
             "Too many enquiries from your connection. Please try later.",
         )
-    tenant_id, form_id, business, thanks = await _find(db, key)
     raw = dict(await request.form())
     thanks_page = _page(business, "<p>Thank you. We will get back to you soon.</p>")
     if raw.get("website"):
@@ -300,16 +300,26 @@ async def submit_form(
             ),
         )
         if dedupe.is_duplicate:
+            # Keep what the visitor typed on the existing lead's timeline, so nothing is lost.
+            given = ", ".join(x for x in (sub.name, sub.phone, sub.email) if x)
             session.add(
                 Activity(
                     tenant_id=tenant_id,
                     lead_id=lead.id,
                     activity_type="note",
-                    summary=f"New website enquiry: {sub.message or '(no message)'}",
+                    summary=(f"New website enquiry from {given}: {sub.message or '(no message)'}")[
+                        :4000
+                    ],
                 )
             )
+        # Consent only for a contact detail the visitor typed AND the lead holds. A match by
+        # company+city or email must never grant consent for another number (finding 1).
+        owns = {
+            "whatsapp": bool(phone) and lead.phone_normalized == phone,
+            "email": bool(email) and (lead.email or "").lower() == email,
+        }
         for channel, ticked in (("whatsapp", sub.consent_whatsapp), ("email", sub.consent_email)):
-            if ticked == "yes" and (phone if channel == "whatsapp" else email):
+            if ticked == "yes" and owns[channel]:
                 session.add(
                     ConsentRecord(
                         tenant_id=tenant_id,
@@ -322,9 +332,12 @@ async def submit_form(
                         captured_at=now,
                     )
                 )
-        form = await session.get(EnquiryForm, form_id)
-        if form is not None:
-            form.submissions += 1
+        # Atomic in SQL, so parallel submissions are all counted (finding 5).
+        await session.execute(
+            update(EnquiryForm)
+            .where(EnquiryForm.id == form_id)
+            .values(submissions=EnquiryForm.submissions + 1)
+        )
     if thanks:
         return RedirectResponse(thanks, status_code=status.HTTP_303_SEE_OTHER)
     return thanks_page

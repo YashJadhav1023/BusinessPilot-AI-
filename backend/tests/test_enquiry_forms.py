@@ -166,3 +166,78 @@ async def test_suppressed_contact_is_stored_as_suppressed(
         "items"
     ][0]
     assert lead["status"] == "suppressed"
+
+
+async def test_consent_never_lands_on_a_lead_with_different_contact_details(
+    client: AsyncClient, tenant_a: Account
+) -> None:
+    """Review finding 1: matching an existing lead by company+city (or email) must not let a
+    visitor grant WhatsApp consent for that lead's real phone number."""
+    h = tenant_a.headers
+    real = await client.post(
+        "/v1/leads",
+        json={
+            "company_name": "Hotel Green Leaf",
+            "city": "Pune",
+            "phone": "9876500001",
+            "source": "manual",
+        },
+        headers=h,
+    )
+    lead_id = real.json()["lead"]["id"]
+    form = await _form(client, tenant_a)
+    attacker = GOOD | {"phone": "9111122222", "email": "", "consent_whatsapp": "yes"}
+    r = await client.post(f"/v1/public/enquiry/{form['public_key']}", data=attacker)
+    assert r.status_code == 200
+    consents = (await client.get(f"/v1/consents?lead_id={lead_id}", headers=h)).json()["items"]
+    assert consents == []
+    # The visitor's own details are not lost: they are kept on the lead's timeline.
+    acts = (await client.get(f"/v1/activities?lead_id={lead_id}", headers=h)).json()["items"]
+    assert any("9111122222" in a["summary"] for a in acts)
+
+
+async def test_same_person_enquiring_again_can_grant_consent(
+    client: AsyncClient, tenant_a: Account
+) -> None:
+    form = await _form(client, tenant_a)
+    url = f"/v1/public/enquiry/{form['public_key']}"
+    first = {k: v for k, v in GOOD.items() if k != "consent_whatsapp"}
+    await client.post(url, data=first)
+    await client.post(url, data=GOOD)  # same phone, now ticks the box
+    lead = (await client.get("/v1/leads?source=website_form", headers=tenant_a.headers)).json()[
+        "items"
+    ][0]
+    consents = (
+        await client.get(f"/v1/consents?lead_id={lead['id']}", headers=tenant_a.headers)
+    ).json()["items"]
+    assert [c["channel"] for c in consents] == ["whatsapp"]
+
+
+async def test_patch_null_and_counter_and_unknown_keys(
+    client: AsyncClient,
+    tenant_a: Account,
+    admin_conn,  # type: ignore[no-untyped-def]
+) -> None:
+    """Review findings 2, 4, 5."""
+    form = await _form(client, tenant_a)
+    r = await client.patch(
+        f"/v1/enquiry-forms/{form['id']}", json={"active": None}, headers=tenant_a.headers
+    )
+    assert r.status_code == 422
+
+    before = admin_conn.execute("SELECT count(*) FROM login_throttle").fetchone()[0]
+    for i in range(5):
+        await client.post(f"/v1/public/enquiry/bpf_random_{i}", data=GOOD)
+    after = admin_conn.execute("SELECT count(*) FROM login_throttle").fetchone()[0]
+    assert after == before  # unknown keys write nothing
+
+    import asyncio
+
+    url = f"/v1/public/enquiry/{form['public_key']}"
+    await asyncio.gather(
+        *[client.post(url, data=GOOD | {"phone": f"93000{i:05d}"}) for i in range(4)]
+    )
+    count = admin_conn.execute(
+        "SELECT submissions FROM enquiry_forms WHERE id=%s", (form["id"],)
+    ).fetchone()[0]
+    assert count == 4
