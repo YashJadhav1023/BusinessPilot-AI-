@@ -11,6 +11,7 @@ const NAV: { href: string; label: string }[] = [
   { href: "/leads", label: "Leads" },
   { href: "/leads/import", label: "Import CSV" },
   { href: "/leads/sources", label: "Lead sources" },
+  { href: "/leads/forms", label: "Website form" },
   { href: "/customers", label: "Customers" },
   { href: "/products", label: "Products" },
   { href: "/profile", label: "Business profile" },
@@ -25,7 +26,10 @@ function isActive(pathname: string, href: string): boolean {
   if (href === "/leads")
     return (
       pathname === "/leads" ||
-      (pathname.startsWith("/leads/") && !pathname.startsWith("/leads/import") && !pathname.startsWith("/leads/sources"))
+      (pathname.startsWith("/leads/") &&
+        !pathname.startsWith("/leads/import") &&
+        !pathname.startsWith("/leads/sources") &&
+        !pathname.startsWith("/leads/forms"))
     );
   return pathname === href || pathname.startsWith(`${href}/`);
 }
