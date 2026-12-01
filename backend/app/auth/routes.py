@@ -94,7 +94,7 @@ async def login(
     keys = throttle.keys_for(
         settings, str(data.email), request.client.host if request.client else None
     )
-    wait = await throttle.seconds_locked(db, keys)
+    wait = await throttle.count_attempt(db, keys)
     if wait:
         raise HTTPException(
             status.HTTP_429_TOO_MANY_REQUESTS,
@@ -106,7 +106,6 @@ async def login(
             db, settings, data, user_agent=request.headers.get("user-agent")
         )
     except service.AuthError as exc:
-        await throttle.record_failure(db, keys)
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, str(exc)) from None
     await throttle.reset(db, keys)
     return _issue(response, settings, tokens)
@@ -206,7 +205,7 @@ async def accept_invite(
     settings: Settings = Depends(get_settings_dep),
 ) -> TokenOut:
     try:
-        tokens = await invites.accept_invitation(
+        tokens = await invites.accept_as_new_user(
             db,
             settings,
             data.token,
@@ -216,6 +215,29 @@ async def accept_invite(
         )
     except invites.InviteError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from None
-    except service.AuthError as exc:
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, str(exc)) from None
+    return _issue(response, settings, tokens)
+
+
+class AcceptSignedInIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    token: str = Field(min_length=10, max_length=200)
+
+
+@router.post("/v1/members/invitations/accept", response_model=TokenOut)
+async def accept_invite_signed_in(
+    data: AcceptSignedInIn,
+    request: Request,
+    response: Response,
+    identity: Identity = Depends(get_identity),
+    db: Database = Depends(get_db),
+    settings: Settings = Depends(get_settings_dep),
+) -> TokenOut:
+    try:
+        tokens = await invites.accept_as_signed_in_user(
+            db, settings, identity, data.token, user_agent=request.headers.get("user-agent")
+        )
+    except invites.InviteError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from None
+    except invites.NotYourInvite as exc:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from None
     return _issue(response, settings, tokens)

@@ -85,11 +85,28 @@ def _lead_view(lead: Lead, settings: Settings) -> dict[str, Any]:
         "business_type": lead.business_type,
         "source": lead.source,
         "status": lead.status,
-        "notes": lead.notes,
+        "notes": private(settings, lead.notes),
     }
     if settings.LLM_SHARE_CONTACT_DETAILS:
         view |= {"phone": lead.phone, "email": lead.email}
     return view
+
+
+_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+# 8+ digits, allowing spaces, dots, dashes, brackets and a leading + between them.
+_PHONE = re.compile(r"\+?\d[\d\s().-]{6,}\d")
+
+
+def redact_contacts(text: str) -> str:
+    return _PHONE.sub("[phone]", _EMAIL.sub("[email]", text))
+
+
+def private(settings: Settings, text: str | None) -> str | None:
+    """Free text goes to the AI provider with phone numbers and emails masked, unless the
+    owner turned on LLM_SHARE_CONTACT_DETAILS (review finding 3)."""
+    if text is None or settings.LLM_SHARE_CONTACT_DETAILS:
+        return text
+    return redact_contacts(text)
 
 
 def _business_view(profile: BusinessProfile | None, products: list[Product]) -> dict[str, Any]:
@@ -302,7 +319,11 @@ async def summarize_lead(
             "business": _business_view(profile, products),
             "lead": _lead_view(lead, settings),
             "activities": [
-                {"type": a.activity_type, "when": a.occurred_at.isoformat(), "summary": a.summary}
+                {
+                    "type": a.activity_type,
+                    "when": a.occurred_at.isoformat(),
+                    "summary": private(settings, a.summary),
+                }
                 for a in acts
             ],
         }
@@ -323,11 +344,31 @@ async def summarize_lead(
 
 # ---------------------------------------------------------------- message drafts
 
-_MONEY = re.compile(r"(?:₹|rs\.?|inr)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)", re.IGNORECASE)
+_NUM = r"([0-9][0-9,]*(?:\.[0-9]{1,2})?)"
+# ₹45, Rs 45, Rs.45, INR 45, 45 rupees, 45 rs, 45/-  (review finding 6)
+_MONEY = re.compile(
+    rf"(?:₹|\brs\.?|\binr\b)\s*{_NUM}|{_NUM}\s*(?:rupees?\b|rs\b\.?|inr\b|/-)", re.IGNORECASE
+)
+_OFFER = re.compile(
+    r"%|\b(discount|cashback|offer price|free delivery|free of cost)\b", re.IGNORECASE
+)
 
 
 def money_in(text: str) -> set[Decimal]:
-    return {Decimal(m.replace(",", "")) for m in _MONEY.findall(text)}
+    found: set[Decimal] = set()
+    for before, after in _MONEY.findall(text):
+        found.add(Decimal((before or after).replace(",", "")))
+    return found
+
+
+def draft_problem(text: str, allowed_prices: set[Decimal]) -> str | None:
+    """Why a draft must be discarded, or None. The model may not invent prices or offers."""
+    stated = {m.quantize(Decimal("0.01")) for m in money_in(text)}
+    if stated - allowed_prices:
+        return "The draft stated a price that is not in your price list; discarded"
+    if _OFFER.search(text):
+        return "The draft mentioned a discount or offer, which only you can decide; discarded"
+    return None
 
 
 @dataclass
@@ -367,7 +408,7 @@ async def draft_message(
             "company_name": person.company_name,
             "contact_name": person.contact_name,
             "city": person.city,
-            "notes": person.notes,
+            "notes": private(settings, person.notes),
         }
     out = await run_structured(
         db,
@@ -375,20 +416,23 @@ async def draft_message(
         provider,
         identity,
         task="draft_message",
+        # Request fields travel as data, not in the system prompt (review finding 10).
         instructions=(
-            f"Write one short {channel} message in language '{language}' from the "
-            f"business to this customer. Purpose: {purpose}. Polite, clear, no "
-            "pressure. Do not state any price, discount or delivery date."
+            "Write one short message from the business to this customer, for the channel, "
+            "purpose and language given in `request`. Polite, clear, no pressure. Do not "
+            "state any price, discount, offer or delivery date."
         ),
-        data={"business": _business_view(profile, products), "customer": who},
+        data={
+            "business": _business_view(profile, products),
+            "customer": who,
+            "request": {"channel": channel, "purpose": purpose, "language": language},
+        },
         schema=DraftAI,
     )
     allowed_prices = {Decimal(p).quantize(Decimal("0.01")) for p in prices}
-    stated = {m.quantize(Decimal("0.01")) for m in money_in(out.message)}
-    if stated - allowed_prices:
-        raise AIUnavailable(
-            "invalid_output", "The draft stated a price that is not in your price list; discarded"
-        )
+    problem = draft_problem(out.message, allowed_prices)
+    if problem:
+        raise AIUnavailable("invalid_output", problem)
     return Draft(
         out.message, channel, decision.allowed, None if decision.allowed else decision.reason
     )

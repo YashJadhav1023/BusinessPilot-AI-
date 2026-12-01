@@ -15,7 +15,7 @@ from decimal import Decimal
 from typing import Any
 
 from pydantic import BaseModel, ValidationError
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 
 from app.ai.providers import LLMProvider, ProviderUnavailable
 from app.auth.identity import Identity
@@ -89,11 +89,7 @@ async def run_structured[T: BaseModel](
 ) -> T:
     if provider is None:
         raise AIUnavailable("disabled", "AI is not configured for this server")
-    today, month = await spend(db, identity)
-    if today >= Decimal(str(settings.LLM_DAILY_BUDGET_INR)) or month >= Decimal(
-        str(settings.LLM_MONTHLY_BUDGET_INR)
-    ):
-        raise AIUnavailable("budget", "AI spending limit reached for this period")
+    usage_id = await _reserve(db, settings, provider, identity, task)
 
     fields = json.dumps(schema.model_json_schema()["properties"], ensure_ascii=False)
     system = f"Task: {task}\n{instructions}\n\nReturn JSON with these fields: {fields}\n\n{GUARD}"
@@ -111,21 +107,63 @@ async def run_structured[T: BaseModel](
         status = "succeeded"
         return parsed
     except ProviderUnavailable as exc:
+        result_tokens = (exc.input_tokens, exc.output_tokens)
         raise AIUnavailable("provider", str(exc)) from None
     finally:
         async with db.for_identity(identity) as session:
-            session.add(
-                AIUsage(
-                    id=uuid.uuid4(),
-                    tenant_id=identity.tenant_id,
-                    user_id=identity.user_id,
-                    task=task,
-                    provider=provider.name,
-                    model=provider.model,
-                    input_tokens=result_tokens[0],
-                    output_tokens=result_tokens[1],
-                    cost_inr=_cost(settings, *result_tokens),
-                    status=status,
-                    created_at=datetime.now(UTC),
+            row = await session.get(AIUsage, usage_id)
+            if row is not None:
+                row.input_tokens, row.output_tokens = result_tokens
+                row.cost_inr = _cost(settings, *result_tokens)
+                row.status = status
+
+
+async def _reserve(
+    db: Database, settings: Settings, provider: LLMProvider, identity: Identity, task: str
+) -> uuid.UUID:
+    """Check the caps and reserve one call atomically (review findings 4 and 5).
+
+    A per-tenant advisory lock serialises check + insert, and the 'pending' row counts
+    against the daily call cap immediately, so parallel calls cannot all pass. The call
+    cap works even when token prices are not configured (cost would read as 0).
+    """
+    async with db.for_identity(identity) as session:
+        await session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
+            {"k": f"ai_budget:{identity.tenant_id}"},
+        )
+        day = func.date_trunc("day", func.timezone("Asia/Kolkata", AIUsage.created_at))
+        month = func.date_trunc("month", func.timezone("Asia/Kolkata", AIUsage.created_at))
+        now_ist = func.timezone("Asia/Kolkata", func.now())
+        today_cost, today_calls = (
+            await session.execute(
+                select(func.coalesce(func.sum(AIUsage.cost_inr), 0), func.count()).where(
+                    day == func.date_trunc("day", now_ist)
                 )
             )
+        ).one()
+        month_cost = await session.scalar(
+            select(func.coalesce(func.sum(AIUsage.cost_inr), 0)).where(
+                month == func.date_trunc("month", now_ist)
+            )
+        )
+        if (
+            Decimal(today_cost) >= Decimal(str(settings.LLM_DAILY_BUDGET_INR))
+            or Decimal(month_cost or 0) >= Decimal(str(settings.LLM_MONTHLY_BUDGET_INR))
+            or int(today_calls) >= settings.LLM_MAX_CALLS_PER_DAY
+        ):
+            raise AIUnavailable("budget", "AI spending limit reached for this period")
+        usage_id = uuid.uuid4()
+        session.add(
+            AIUsage(
+                id=usage_id,
+                tenant_id=identity.tenant_id,
+                user_id=identity.user_id,
+                task=task,
+                provider=provider.name,
+                model=provider.model,
+                status="pending",
+                created_at=datetime.now(UTC),
+            )
+        )
+    return usage_id

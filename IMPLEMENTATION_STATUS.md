@@ -47,6 +47,23 @@ Branch: `feature/m0-m2-foundation`. Last updated: 2026-12-01.
       invalid output, adapter retry).
 - Owner decision needed: provider, model and price per token (`.env.example`, AI section).
 
+## OpenQodex review 2 (against `ba9849f`, change `2dcf9508eb52`)
+
+No scanner could run on Windows; findings come from the separate reviewer's reading.
+
+| # | Finding | Action |
+|---|---|---|
+| 1 | critical: public accept-invite checked an existing account's password with no limit (password guessing, account takeover) | Fixed: the public endpoint only creates new accounts. Existing accounts join while signed in (`POST /v1/members/invitations/accept`), and the invite must match their email. Tests added. |
+| 2 | major: login throttle check and count were separate (parallel bursts; first-time race gave 500) | Fixed: one atomic upsert counts the attempt before the password check. 12 parallel guesses: at most 5 reach the password check. |
+| 3 | major: phones/emails in free-text notes reached the AI provider | Fixed: notes and activity text are masked (`[phone]`, `[email]`) unless `LLM_SHARE_CONTACT_DETAILS=true`. |
+| 4 | minor: budget caps did nothing with default zero token prices | Fixed: `LLM_MAX_CALLS_PER_DAY` (default 200) always applies; production refuses to start an AI provider without prices. |
+| 5 | minor: budget check raced with parallel calls | Fixed: check + reservation under a per-tenant advisory lock; a `pending` usage row counts at once (migration 0006). |
+| 6 | minor: price guard missed "45 rupees", "45/-", "10% off", "discount" | Fixed: more price forms; any percentage or discount/offer wording discards the draft. |
+| 7 | possible: invite link can create an account for someone else's email | Accepted until Milestone 4 email verification. Only the workspace that invited can be joined. |
+| 8 | possible: anyone can lock a known email for 15 minutes | Accepted trade-off (per-email limit 20); revisit with MFA. |
+| 9 | possible: unparseable replies metered as 0 tokens | Fixed: token counts kept from the provider's usage block. |
+| 10 | possible: request fields were in the system prompt | Fixed: channel/purpose/language travel inside the fenced data. |
+
 ## Marketplace lead sources (owner request, 2026-12-01)
 
 - [x] `/v1/integrations`: connect IndiaMART (CRM key) or TradeIndia (User ID, Profile ID, Key);
@@ -120,6 +137,7 @@ Branch: `feature/m0-m2-foundation`. Last updated: 2026-12-01.
 | `0003_lead_sources` | integrations (encrypted credentials), workflow_runs, scheduler list policy |
 | `0004_invites_throttle` | invitations (token-hash lookup), login_throttle |
 | `0005_ai_usage` | ai_usage metering for budget caps |
+| `0006_ai_usage_pending` | `pending` status so a call is reserved before it runs |
 
 Applied to the local dev database (`.localdb`, port 55432). Tested: upgrade to head, downgrade to
 0001, downgrade to base, upgrade to head again. The remaining blueprint 11.1 tables (social,
@@ -129,7 +147,7 @@ integrations, API keys, OAuth, webhooks, outbox, workflow runs) arrive with the 
 
 | Check | Result |
 |---|---|
-| `uv run pytest -q` | 84 passed |
+| `uv run pytest -q` | 98 passed |
 | `uv run ruff check .` / `ruff format --check .` | clean |
 | `uv run mypy app scripts` | no issues (40 files) |
 | `pip-audit` (production deps) | no known vulnerabilities |

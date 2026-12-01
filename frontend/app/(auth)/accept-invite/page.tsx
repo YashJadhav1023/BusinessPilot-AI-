@@ -7,9 +7,24 @@ import { ErrorBanner, Field } from "@/components/ui";
 import { describeError } from "@/lib/api";
 
 function AcceptInviteForm() {
-  const { acceptInvite } = useAuth();
+  const { acceptInvite, status, api, switchTenant } = useAuth();
   const router = useRouter();
   const token = useSearchParams().get("token") ?? "";
+
+  async function joinSignedIn() {
+    setError(null);
+    setBusy(true);
+    try {
+      // Existing accounts join while signed in; the invite must be for this account's email.
+      const r = await api.post<{ tenant_id: string }>("/members/invitations/accept", { token });
+      await switchTenant(r.tenant_id);
+      router.replace("/dashboard");
+    } catch (err) {
+      setError(describeError(err));
+    } finally {
+      setBusy(false);
+    }
+  }
   const [name, setName] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -38,6 +53,16 @@ function AcceptInviteForm() {
           account with this email? Enter its password.
         </p>
         <ErrorBanner message={token ? error : "This link has no invitation token."} />
+        {status === "authenticated" && (
+          <div className="form-actions">
+            <button type="button" className="btn btn-primary" disabled={busy || !token} onClick={() => void joinSignedIn()}>
+              Join with my signed-in account
+            </button>
+          </div>
+        )}
+        <p className="muted">
+          Already have an account? <a href="/login">Sign in</a>, then open this link again.
+        </p>
         <form onSubmit={onSubmit}>
           <Field label="Your name">
             <input required value={name} onChange={(e) => setName(e.target.value)} />

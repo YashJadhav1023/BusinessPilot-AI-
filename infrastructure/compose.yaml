@@ -42,6 +42,7 @@ x-runtime-env: &runtime-env
   LLM_DAILY_BUDGET_INR: ${LLM_DAILY_BUDGET_INR:-50}
   LLM_INPUT_COST_PER_MTOK_INR: ${LLM_INPUT_COST_PER_MTOK_INR:-0}
   LLM_OUTPUT_COST_PER_MTOK_INR: ${LLM_OUTPUT_COST_PER_MTOK_INR:-0}
+  LLM_MAX_CALLS_PER_DAY: ${LLM_MAX_CALLS_PER_DAY:-200}
   # api is reachable only from caddy on the internal network, so trust its X-Forwarded-For;
   # the login throttle needs the real client IP.
   FORWARDED_ALLOW_IPS: "*"

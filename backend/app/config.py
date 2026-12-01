@@ -56,6 +56,8 @@ class Settings(BaseSettings):
     LLM_MAX_RETRIES: int = 2
     LLM_MONTHLY_BUDGET_INR: float = 1000
     LLM_DAILY_BUDGET_INR: float = 50
+    # Always enforced, even if token prices are left at 0.
+    LLM_MAX_CALLS_PER_DAY: int = 200
     # Price per million tokens, in INR, for cost metering. Set from the provider's price list.
     LLM_INPUT_COST_PER_MTOK_INR: float = 0
     LLM_OUTPUT_COST_PER_MTOK_INR: float = 0
@@ -86,6 +88,13 @@ class Settings(BaseSettings):
                 raise ValueError("AUTH_COOKIE_SECURE must be true in production")
             if "*" in self.cors_origins:
                 raise ValueError("CORS wildcard origin is not allowed in production")
+            if self.LLM_PROVIDER == "openai_compatible" and (
+                self.LLM_INPUT_COST_PER_MTOK_INR <= 0 or self.LLM_OUTPUT_COST_PER_MTOK_INR <= 0
+            ):
+                raise ValueError(
+                    "Set LLM_INPUT_COST_PER_MTOK_INR and LLM_OUTPUT_COST_PER_MTOK_INR so the "
+                    "AI budget caps can work"
+                )
         return self
 
 

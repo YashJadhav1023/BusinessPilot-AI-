@@ -21,7 +21,13 @@ log = structlog.get_logger(__name__)
 
 
 class ProviderUnavailable(Exception):
-    """The provider could not answer (network, 5xx, rate limit after retries, bad JSON)."""
+    """The provider could not answer (network, 5xx, rate limit after retries, bad JSON).
+    Tokens are kept when the provider billed them, so metering stays accurate."""
+
+    def __init__(self, message: str, input_tokens: int = 0, output_tokens: int = 0) -> None:
+        super().__init__(message)
+        self.input_tokens = input_tokens
+        self.output_tokens = output_tokens
 
 
 @dataclass(frozen=True)
@@ -90,21 +96,25 @@ class OpenAICompatibleProvider:
                 raise ProviderUnavailable(f"AI provider returned HTTP {response.status_code}")
         try:
             payload = response.json()
+        except ValueError:
+            raise ProviderUnavailable("AI provider reply was not valid JSON") from None
+        usage = payload.get("usage") if isinstance(payload, dict) else None
+        tokens_in = int((usage or {}).get("prompt_tokens") or 0)
+        tokens_out = int((usage or {}).get("completion_tokens") or 0)
+        try:
             text = payload["choices"][0]["message"]["content"]
             data = json.loads(text)
         except (ValueError, KeyError, IndexError, TypeError):
-            raise ProviderUnavailable("AI provider reply was not valid JSON") from None
+            # Billed even though unusable: keep the token counts for metering.
+            raise ProviderUnavailable(
+                "AI provider reply was not valid JSON", tokens_in, tokens_out
+            ) from None
         if not isinstance(data, dict):
-            raise ProviderUnavailable("AI provider reply was not a JSON object")
-        usage = payload.get("usage") or {}
+            raise ProviderUnavailable(
+                "AI provider reply was not a JSON object", tokens_in, tokens_out
+            )
         log.info("llm_call", model=self.model, reply_chars=len(text))
-        return LLMResult(
-            data,
-            self.name,
-            payload.get("model") or self.model,
-            int(usage.get("prompt_tokens") or 0),
-            int(usage.get("completion_tokens") or 0),
-        )
+        return LLMResult(data, self.name, payload.get("model") or self.model, tokens_in, tokens_out)
 
 
 @dataclass

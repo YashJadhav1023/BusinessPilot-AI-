@@ -62,19 +62,13 @@ async def test_invite_new_user_accept_and_role_applies(
     client.cookies.clear()
 
 
-async def test_existing_user_must_prove_password_to_join(
+async def test_existing_user_joins_while_signed_in(
     client: AsyncClient, tenant_a: Account, tenant_b: Account
 ) -> None:
     inv = await _invite(client, tenant_a, tenant_b.email, "manager")
     token = _token(inv["invite_url"])
-    wrong = await client.post(
-        "/v1/auth/accept-invite",
-        json={"token": token, "display_name": "B", "password": "not the right password"},
-    )
-    assert wrong.status_code == 401
     ok = await client.post(
-        "/v1/auth/accept-invite",
-        json={"token": token, "display_name": "B", "password": tenant_b.password},
+        "/v1/members/invitations/accept", json={"token": token}, headers=tenant_b.headers
     )
     assert ok.status_code == 200
     tenants = (
@@ -198,3 +192,43 @@ async def test_throttle_rows_hide_the_email(
     await client.post("/v1/auth/login", json={"email": tenant_a.email, "password": "nope nope"})
     keys = [r[0] for r in admin_conn.execute("SELECT key_hash FROM login_throttle").fetchall()]
     assert keys and all(tenant_a.email not in k for k in keys)
+
+
+async def test_invite_link_is_not_a_password_oracle_for_existing_accounts(
+    client: AsyncClient, tenant_a: Account, tenant_b: Account
+) -> None:
+    """Review finding 1: the public accept endpoint must never check an existing account's
+    password. An existing user joins only while logged in as that same email."""
+    inv = await _invite(client, tenant_a, tenant_b.email, "manager")
+    token = _token(inv["invite_url"])
+    public = await client.post(
+        "/v1/auth/accept-invite",
+        json={"token": token, "display_name": "B", "password": tenant_b.password},
+    )
+    assert public.status_code == 400 and "sign in" in public.json()["detail"].lower()
+
+    # Someone else, logged in, cannot use the link.
+    r = await client.post(
+        "/v1/members/invitations/accept", json={"token": token}, headers=tenant_a.headers
+    )
+    assert r.status_code == 403
+    # The invited person, logged in, can.
+    ok = await client.post(
+        "/v1/members/invitations/accept", json={"token": token}, headers=tenant_b.headers
+    )
+    assert ok.status_code == 200 and ok.json()["tenant_id"] == str(tenant_a.tenant_id)
+    client.cookies.clear()
+
+
+async def test_parallel_login_guesses_cannot_pass_the_limit(
+    client: AsyncClient, tenant_a: Account
+) -> None:
+    """Review finding 2: the attempt is counted before the password is checked, in one
+    atomic statement, so a burst of parallel requests cannot all slip through."""
+    import asyncio
+
+    bad = {"email": tenant_a.email, "password": "parallel wrong guess"}
+    results = await asyncio.gather(*[client.post("/v1/auth/login", json=bad) for _ in range(12)])
+    codes = sorted(r.status_code for r in results)
+    assert 500 not in codes
+    assert codes.count(401) <= 5 and codes.count(429) >= 7
