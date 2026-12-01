@@ -346,8 +346,17 @@ async def create_price(
             variant = await session.get(ProductVariant, data.variant_id)
             if variant is None or variant.product_id != product_id:
                 raise HTTPException(status.HTTP_404_NOT_FOUND, "Variant not found")
-        # Quantity tiers for the same product/variant/currency must not overlap.
+        # Tiers for the same product/variant/currency must not overlap in quantity while
+        # their validity periods also overlap. Periods are half-open: [valid_from, valid_until).
         upper = data.max_quantity
+        dates_overlap = [
+            true()
+            if data.valid_until is None
+            else or_(PriceList.valid_from.is_(None), PriceList.valid_from < data.valid_until),
+            true()
+            if data.valid_from is None
+            else or_(PriceList.valid_until.is_(None), PriceList.valid_until > data.valid_from),
+        ]
         overlap = await session.scalar(
             select(func.count())
             .select_from(PriceList)
@@ -359,6 +368,7 @@ async def create_price(
                 PriceList.currency == data.currency,
                 or_(PriceList.max_quantity.is_(None), PriceList.max_quantity >= data.min_quantity),
                 true() if upper is None else PriceList.min_quantity <= upper,
+                *dates_overlap,
             )
         )
         if overlap:

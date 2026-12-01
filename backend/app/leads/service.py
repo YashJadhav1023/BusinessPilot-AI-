@@ -7,6 +7,7 @@ import uuid
 from dataclasses import dataclass
 
 from sqlalchemy import func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.crm.normalize import company_key, normalize_email, normalize_phone
@@ -124,8 +125,17 @@ async def create_lead(
         notes=f.notes,
         status="suppressed" if suppressed else "new",
     )
-    session.add(lead)
-    await session.flush()
+    try:
+        # Savepoint: a parallel request may insert the same source_reference between the
+        # duplicate check above and this insert. Then answer with that row, not a 500.
+        async with session.begin_nested():
+            session.add(lead)
+            await session.flush()
+    except IntegrityError:
+        existing, matched_on = await find_duplicate(session, f)
+        if existing is None:
+            raise
+        return existing, Dedupe(True, matched_on, existing.id)
     return lead, Dedupe(False, None, None)
 
 

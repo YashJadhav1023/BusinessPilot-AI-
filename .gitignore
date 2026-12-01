@@ -9,6 +9,9 @@ secrets/
 # Local dev database (scripts/dev-db.ps1 / dev-db.sh)
 .localdb/
 
+# Local OpenQodex review output (not enabled for the repo)
+.openqodex/
+
 # Python
 __pycache__/
 *.py[cod]

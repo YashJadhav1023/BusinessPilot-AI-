@@ -28,7 +28,12 @@ if (-not (Test-Path (Join-Path $bin 'postgres.exe'))) {
     throw "PostgreSQL binaries not found in $bin. Set PG_BIN or unpack the EDB PostgreSQL 16 zip there."
 }
 
-function New-Secret { -join ((1..32) | ForEach-Object { '{0:x2}' -f (Get-Random -Maximum 256) }) }
+function New-Secret {
+    # Cryptographic RNG (Get-Random is not suitable for secrets).
+    $bytes = New-Object byte[] 32
+    [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+    -join ($bytes | ForEach-Object { '{0:x2}' -f $_ })
+}
 
 if ($Stop) {
     & (Join-Path $bin 'pg_ctl.exe') -D $data stop -m fast

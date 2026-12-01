@@ -21,7 +21,11 @@ $local = Join-Path $repo '.localdb'
 # Dev-only signing secrets, kept stable so logins survive restarts.
 $secretsFile = Join-Path $local 'dev-secrets.json'
 if (-not (Test-Path $secretsFile)) {
-    $new = { -join ((1..32) | ForEach-Object { '{0:x2}' -f (Get-Random -Maximum 256) }) }
+    $new = {
+        $bytes = New-Object byte[] 32
+        [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+        -join ($bytes | ForEach-Object { '{0:x2}' -f $_ })
+    }
     @{ app = (& $new); jwt = (& $new) } | ConvertTo-Json | Set-Content -Encoding ascii $secretsFile
 }
 $secrets = Get-Content -Raw $secretsFile | ConvertFrom-Json

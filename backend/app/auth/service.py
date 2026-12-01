@@ -20,6 +20,11 @@ from app.db.models import BusinessProfile, Membership, Tenant, User, UserSession
 from app.db.session import Database
 from app.db.tenant_context import apply_context
 
+# A rotated refresh token still works for this long, so two tabs (or a retried request)
+# refreshing with the same cookie do not look like token theft. After it, reuse of a
+# rotated token revokes the whole session family.
+REFRESH_REUSE_GRACE_SECONDS = 30
+
 
 class AuthError(Exception):
     """Generic authentication failure. The message is safe to show."""
@@ -173,7 +178,13 @@ async def refresh(
             raise AuthError("Session expired")
         await apply_context(session, user_id=row.user_id, tenant_id=row.tenant_id)
         now = datetime.now(UTC)
-        if row.rotated_at is not None or row.revoked_at is not None:
+        in_grace = (
+            row.revoked_at is None
+            and row.rotated_at is not None
+            and now - row.rotated_at <= timedelta(seconds=REFRESH_REUSE_GRACE_SECONDS)
+            and row.expires_at > now
+        )
+        if (row.rotated_at is not None and not in_grace) or row.revoked_at is not None:
             # A rotated token was presented again: treat as theft, end the whole family.
             await session.execute(
                 update(UserSession)
@@ -192,7 +203,8 @@ async def refresh(
             )
             if user is None or user.status != "active" or role is None:
                 raise AuthError("Session expired")
-            row.rotated_at = now
+            if row.rotated_at is None:
+                row.rotated_at = now
             tokens = await _new_session(
                 session,
                 settings,

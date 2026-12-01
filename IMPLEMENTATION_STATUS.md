@@ -72,7 +72,7 @@ integrations, API keys, OAuth, webhooks, outbox, workflow runs) arrive with the 
 
 | Check | Result |
 |---|---|
-| `uv run pytest -q` | 52 passed |
+| `uv run pytest -q` | 57 passed |
 | `uv run ruff check .` / `ruff format --check .` | clean |
 | `uv run mypy app scripts` | no issues (40 files) |
 | `pip-audit` (production deps) | no known vulnerabilities |
@@ -80,7 +80,25 @@ integrations, API keys, OAuth, webhooks, outbox, workflow runs) arrive with the 
 | `npm run build` | passed (16 routes) |
 | Live smoke test (uvicorn + dev DB) | `/health/ready` ok, register ok, `/v1/me` ok |
 | Docker image builds, `docker compose config` | not run locally (Docker not installed); in CI |
-| OpenQodex review | pending (queued) |
+| OpenQodex review (separate subagent) | passed with warnings: 2 major, 7 minor; all handled below |
+
+## OpenQodex review (2026-12-01, against `0675a98`)
+
+Only 1 of 13 scanners could run on Windows (sqllint), so the review was mostly a static
+review by the subagent. CI runs gitleaks, pip-audit and npm audit.
+
+| # | Finding | Action |
+|---|---|---|
+| 1 | major: api/worker/scheduler got superuser and migrator passwords via `env_file` | Fixed: runtime services get an explicit variable list; only `migrate` gets `ALEMBIC_DATABASE_URL`. CI checks it with `jq`. |
+| 2 | major: two tabs refreshing at once looked like token theft | Fixed: 30 s reuse grace after rotation; replay after that still revokes the family. Tests both. |
+| 3 | minor: import job stuck `queued` if the broker is down | Fixed: job marked failed, file dropped, API returns 503. Test added. |
+| 4 | minor: parallel duplicate insert returned 500 | Fixed: insert in a savepoint; on a unique clash the existing lead is returned. Test added. |
+| 5 | minor: price overlap ignored validity dates | Fixed: tiers conflict only when quantities and validity periods both overlap. Test added. |
+| 6 | minor: register returns 409 for a used email (account enumeration) | Accepted for now. A real fix needs email verification (Milestone 4 email) plus rate limits (Milestone 7). Login does not leak. |
+| 7 | minor: passwords were whitespace-trimmed | Fixed: passwords are used exactly as typed. Test added. |
+| 8-9 | minor: dev scripts used `Get-Random` for secrets | Fixed: cryptographic RNG. Existing local dev secrets were made before the fix; delete `.localdb` to regenerate (dev only, loopback). |
+
+Four scanner candidates (ruff config, two `noqa` lines, a test subprocess call) were checked and are false positives.
 
 ## Decisions and deviations from the blueprint
 
@@ -100,12 +118,12 @@ integrations, API keys, OAuth, webhooks, outbox, workflow runs) arrive with the 
 
 ## Blockers / needs the owner
 
-- GitHub: push and branch protection use account `YashJadhav1023` (owner's choice). Commits are
-  authored with the machine's global git identity.
+- GitHub: [YashJadhav1023/BusinessPilot-AI-](https://github.com/YashJadhav1023/BusinessPilot-AI-)
+  (public). Commits are authored with the machine's global git identity.
 - Docker is not installed on the dev PC, so image builds and `docker compose config` are checked in CI only.
 
 ## Next tasks
 
-1. Finish the OpenQodex review and fix or answer every finding.
-2. Push the branch, open a PR, get CI green, enable branch protection on `main`.
+1. Get CI green on the pull request, then enable branch protection on `main`.
+2. Owner merges the pull request.
 3. Milestone 3: LLM provider interface, structured generation, lead scoring, drafting, budgets.

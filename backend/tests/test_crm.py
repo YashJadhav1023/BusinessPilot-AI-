@@ -352,3 +352,47 @@ async def test_patch_refuses_null_for_required_fields(
     # Optional fields can still be cleared.
     r = await client.patch(f"/v1/leads/{lid}", json={"city": None, "notes": None}, headers=h)
     assert r.status_code == 200 and r.json()["city"] is None
+
+
+async def test_price_tiers_with_separate_validity_dates_do_not_overlap(
+    client: AsyncClient, tenant_a: Account
+) -> None:
+    """A future price change for the same quantities is allowed (finding 5)."""
+    h = tenant_a.headers
+    pid = (await client.post("/v1/products", json={"name": "Dated Jar"}, headers=h)).json()["id"]
+    url = f"/v1/products/{pid}/prices"
+    current = {"min_quantity": "1", "unit_price": "60", "valid_until": "2027-01-01T00:00:00Z"}
+    future = {"min_quantity": "1", "unit_price": "65", "valid_from": "2027-01-01T00:00:00Z"}
+    clash = {"min_quantity": "1", "unit_price": "70", "valid_from": "2026-12-15T00:00:00Z"}
+    assert (await client.post(url, json=current, headers=h)).status_code == 201
+    assert (await client.post(url, json=future, headers=h)).status_code == 201
+    assert (await client.post(url, json=clash, headers=h)).status_code == 409
+
+
+async def test_duplicate_insert_race_returns_existing_lead(
+    client: AsyncClient,
+    tenant_a: Account,
+    monkeypatch,  # type: ignore[no-untyped-def]
+) -> None:
+    """If a parallel request inserts the same lead between check and insert, the unique index
+    fires; the API must answer with the existing lead, not a 500 (finding 4)."""
+    from app.leads import service
+
+    h = tenant_a.headers
+    body = {"company_name": "Race Ltd", "source": "indiamart", "source_reference": "IM-RACE"}
+    first = await client.post("/v1/leads", json=body, headers=h)
+    assert first.status_code == 201
+
+    real = service.find_duplicate
+    calls = {"n": 0}
+
+    async def miss_once(session, f):  # type: ignore[no-untyped-def]
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return None, None  # simulate the other request not being visible yet
+        return await real(session, f)
+
+    monkeypatch.setattr(service, "find_duplicate", miss_once)
+    second = await client.post("/v1/leads", json=body, headers=h)
+    assert second.status_code == 200
+    assert second.json()["dedupe"]["existing_lead_id"] == first.json()["lead"]["id"]

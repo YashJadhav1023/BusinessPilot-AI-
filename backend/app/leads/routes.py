@@ -1,9 +1,10 @@
 """/v1/leads: leads, pipeline counts, CSV import and export."""
 
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Literal
 
+import structlog
 from fastapi import (
     APIRouter,
     Depends,
@@ -33,6 +34,7 @@ from app.deps import get_db, get_settings_dep, require
 from app.leads.service import LEAD_STATUSES, LeadFields, create_lead
 
 router = APIRouter(prefix="/v1/leads", tags=["leads"])
+log = structlog.get_logger(__name__)
 
 LeadStatus = Literal[
     "new", "qualified", "contacted", "interested", "quoted", "won", "lost", "suppressed"
@@ -331,9 +333,26 @@ async def create_import(
     # Enqueue after commit. The tenant id comes from the verified identity.
     from app.worker.tasks.leads import process_import_job
 
-    await run_in_threadpool(
-        process_import_job.apply_async, args=[str(identity.tenant_id), str(job.id)], queue="leads"
-    )
+    try:
+        await run_in_threadpool(
+            process_import_job.apply_async,
+            args=[str(identity.tenant_id), str(job.id)],
+            queue="leads",
+        )
+    except Exception:
+        # Broker down: fail the job and drop the stored file instead of leaving it queued.
+        log.exception("import_enqueue_failed", job_id=str(job.id))
+        async with db.for_identity(identity) as session:
+            stuck = await session.get(ImportJob, job.id)
+            if stuck is not None and stuck.status == "queued":
+                stuck.status = "failed"
+                stuck.payload = None
+                stuck.error_count = 1
+                stuck.errors = [{"row": None, "message": "Import queue unavailable, try again"}]
+                stuck.finished_at = datetime.now(UTC)
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "Import queue unavailable, try again shortly"
+        ) from None
     async with db.for_identity(identity) as session:
         fresh = await session.get(ImportJob, job.id)
     return fresh or job

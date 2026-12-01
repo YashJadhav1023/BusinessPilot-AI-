@@ -93,3 +93,31 @@ async def test_import_size_limit(client: AsyncClient, tenant_a: Account, app) ->
         headers=tenant_a.headers,
     )
     assert r.status_code == 413
+
+
+async def test_enqueue_failure_marks_job_failed(
+    client: AsyncClient,
+    tenant_a: Account,
+    admin_conn,  # type: ignore[no-untyped-def]
+    monkeypatch,  # type: ignore[no-untyped-def]
+) -> None:
+    """If the queue is down, the job must not stay 'queued' with its file kept (finding 3)."""
+    from app.worker.tasks import leads as tasks
+
+    def broken(*args, **kwargs):  # type: ignore[no-untyped-def]
+        raise ConnectionError("broker unreachable")
+
+    monkeypatch.setattr(tasks.process_import_job, "apply_async", broken)
+    r = await client.post(
+        "/v1/leads/imports",
+        data={"source": "csv"},
+        files={"file": ("q.csv", io.BytesIO(b"company_name\nQueue Down Ltd\n"), "text/csv")},
+        headers=tenant_a.headers,
+    )
+    assert r.status_code == 503
+    row = admin_conn.execute(
+        "SELECT status, payload FROM import_jobs WHERE tenant_id = %s ORDER BY created_at DESC "
+        "LIMIT 1",
+        (tenant_a.tenant_id,),
+    ).fetchone()
+    assert row == ("failed", None)

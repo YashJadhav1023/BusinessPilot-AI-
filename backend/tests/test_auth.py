@@ -62,7 +62,11 @@ async def test_login_success_and_failures(client: AsyncClient, tenant_a: Account
     assert bad.json() == unknown.json()  # no account enumeration
 
 
-async def test_refresh_rotates_and_detects_reuse(client: AsyncClient, tenant_a: Account) -> None:
+async def test_refresh_rotates_and_detects_reuse(
+    client: AsyncClient,
+    tenant_a: Account,
+    admin_conn,  # type: ignore[no-untyped-def]
+) -> None:
     login = await client.post(
         "/v1/auth/login", json={"email": tenant_a.email, "password": tenant_a.password}
     )
@@ -80,7 +84,12 @@ async def test_refresh_rotates_and_detects_reuse(client: AsyncClient, tenant_a: 
         await client.get("/v1/me", headers={"Authorization": f"Bearer {new_token}"})
     ).status_code == 200
 
-    # Replaying the first (already rotated) token is treated as theft: the family dies.
+    # Replaying the first token after the grace window is treated as theft: the family dies.
+    admin_conn.execute(
+        "UPDATE user_sessions SET rotated_at = now() - interval '5 minutes' "
+        "WHERE user_id = %s AND rotated_at IS NOT NULL",
+        (tenant_a.user_id,),
+    )
     client.cookies.clear()
     client.cookies.set("bp_refresh", first_refresh, path="/v1/auth")
     replay = await client.post("/v1/auth/refresh", headers=CSRF)
@@ -91,6 +100,53 @@ async def test_refresh_rotates_and_detects_reuse(client: AsyncClient, tenant_a: 
     assert (
         await client.get("/v1/me", headers={"Authorization": f"Bearer {new_token}"})
     ).status_code == 401
+    client.cookies.clear()
+
+
+async def test_parallel_refresh_within_grace_window_is_not_theft(
+    client: AsyncClient, tenant_a: Account
+) -> None:
+    """Two tabs refreshing with the same cookie at once must both succeed (review finding 2)."""
+    login = await client.post(
+        "/v1/auth/login", json={"email": tenant_a.email, "password": tenant_a.password}
+    )
+    token = login.cookies["bp_refresh"]
+    results = []
+    for _ in range(2):
+        client.cookies.clear()
+        client.cookies.set("bp_refresh", token, path="/v1/auth")
+        results.append(await client.post("/v1/auth/refresh", headers=CSRF))
+    assert [r.status_code for r in results] == [200, 200]
+    for r in results:
+        h = {"Authorization": f"Bearer {r.json()['access_token']}"}
+        assert (await client.get("/v1/me", headers=h)).status_code == 200
+    client.cookies.clear()
+
+
+async def test_password_whitespace_is_kept(client: AsyncClient) -> None:
+    """Passwords are used exactly as typed; only other text fields are trimmed."""
+    email = "spaces@example.com"
+    r = await client.post(
+        "/v1/auth/register",
+        json={
+            "email": email,
+            "password": "  padded password  ",
+            "display_name": "  Spaces  ",
+            "business_name": "Space Co",
+        },
+    )
+    assert r.status_code == 201
+    exact = await client.post(
+        "/v1/auth/login", json={"email": email, "password": "  padded password  "}
+    )
+    trimmed = await client.post(
+        "/v1/auth/login", json={"email": email, "password": "padded password"}
+    )
+    assert (exact.status_code, trimmed.status_code) == (200, 401)
+    me = await client.get(
+        "/v1/me", headers={"Authorization": f"Bearer {exact.json()['access_token']}"}
+    )
+    assert me.json()["display_name"] == "Spaces"
     client.cookies.clear()
 
 

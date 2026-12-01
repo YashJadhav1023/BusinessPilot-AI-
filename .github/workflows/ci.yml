@@ -72,6 +72,11 @@ jobs:
       - uses: actions/checkout@v4
       - name: Compose file renders
         run: cp .env.example .env && docker compose --env-file .env -f infrastructure/compose.yaml config -q
+      - name: Runtime services get no superuser or migrator credentials
+        run: |
+          docker compose --env-file .env -f infrastructure/compose.yaml config --format json \
+            | jq -e '[.services.api, .services.worker, .services.scheduler]
+                     | all(.environment | keys | all(test("POSTGRES_PASSWORD|MIGRATOR|ALEMBIC") | not))'
       - name: Build backend image
         run: docker build -t businesspilot-backend:ci backend
       - name: Build frontend image

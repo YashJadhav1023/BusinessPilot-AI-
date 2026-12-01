@@ -1,13 +1,40 @@
 # BusinessPilot production-style stack (blueprint section 6). Nothing is deployed yet.
+# ../.env is read only for ${...} substitution (pass --env-file); each service gets
+# just its own variables below.
 # Validate:  docker compose --env-file ../.env -f compose.yaml config
-# Migrate:   docker compose --env-file ../.env -f compose.yaml run --rm migrate
+# Migrate:   docker compose --env-file ../.env -f compose.yaml --profile release run --rm migrate
 # The mcp service (Milestone 7) and the FFmpeg media-worker (Milestone 5) are added later.
 name: businesspilot
+
+# Runtime services get only what they need. No env_file: that would hand the api,
+# worker and scheduler the bootstrap superuser and migrator passwords, and a
+# compromised API could then log in as the table owner and turn RLS off.
+x-runtime-env: &runtime-env
+  APP_ENV: ${APP_ENV}
+  APP_NAME: ${APP_NAME}
+  APP_VERSION: ${APP_VERSION}
+  TZ: ${TZ:-Asia/Kolkata}
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS}
+  DATABASE_URL: ${DATABASE_URL}
+  REDIS_URL: ${REDIS_URL}
+  CELERY_BROKER_URL: ${CELERY_BROKER_URL}
+  CELERY_RESULT_BACKEND: ${CELERY_RESULT_BACKEND}
+  CELERY_TASK_ALWAYS_EAGER: ${CELERY_TASK_ALWAYS_EAGER:-false}
+  APP_SECRET_KEY: ${APP_SECRET_KEY}
+  JWT_SIGNING_KEY: ${JWT_SIGNING_KEY}
+  JWT_ISSUER: ${JWT_ISSUER}
+  JWT_AUDIENCE: ${JWT_AUDIENCE}
+  ACCESS_TOKEN_TTL_SECONDS: ${ACCESS_TOKEN_TTL_SECONDS:-900}
+  REFRESH_TOKEN_TTL_SECONDS: ${REFRESH_TOKEN_TTL_SECONDS:-2592000}
+  AUTH_COOKIE_SECURE: ${AUTH_COOKIE_SECURE:-true}
+  MAX_IMPORT_BYTES: ${MAX_IMPORT_BYTES:-5242880}
+  MAX_IMPORT_ROWS: ${MAX_IMPORT_ROWS:-10000}
 
 x-backend: &backend
   image: businesspilot-backend:local
   restart: unless-stopped
-  env_file: [../.env]
+  environment: *runtime-env
   depends_on:
     postgres: { condition: service_healthy }
     redis: { condition: service_healthy }
@@ -63,6 +90,9 @@ services:
       dockerfile: Dockerfile
     restart: "no"
     profiles: [release]
+    # The only service that gets the migrator (schema owner) credentials.
+    environment:
+      ALEMBIC_DATABASE_URL: ${ALEMBIC_DATABASE_URL}
     command: ["alembic", "upgrade", "head"]
 
   api:
