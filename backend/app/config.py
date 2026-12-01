@@ -31,6 +31,9 @@ class Settings(BaseSettings):
     REFRESH_TOKEN_TTL_SECONDS: int = 2_592_000
     AUTH_COOKIE_SECURE: bool = True
 
+    APP_PUBLIC_URL: str = "http://127.0.0.1:3000"  # used to build invitation links
+    INVITE_TTL_HOURS: int = 72
+
     MAX_IMPORT_BYTES: int = 5 * 1024 * 1024
     MAX_IMPORT_ROWS: int = 10_000
 
@@ -41,6 +44,25 @@ class Settings(BaseSettings):
     LEAD_SYNC_INTERVAL_SECONDS: int = 300  # IndiaMART allows one call per 5 minutes
     # Local runs without Celery beat: poll connected lead sources from inside the API.
     LEAD_SYNC_LOCAL_POLLER: bool = False
+
+    # AI provider (Milestone 3). "disabled" until the owner chooses a provider and key.
+    # openai_compatible covers OpenAI, Gemini (https://generativelanguage.googleapis.com/v1beta/openai)
+    # and other OpenAI-compatible APIs. "fake" is for tests and demos; it calls nothing.
+    LLM_PROVIDER: str = "disabled"
+    LLM_API_KEY: str = ""
+    LLM_BASE_URL: str = "https://api.openai.com/v1"
+    LLM_MODEL: str = ""
+    LLM_TIMEOUT_SECONDS: float = 45
+    LLM_MAX_RETRIES: int = 2
+    LLM_MONTHLY_BUDGET_INR: float = 1000
+    LLM_DAILY_BUDGET_INR: float = 50
+    # Always enforced, even if token prices are left at 0.
+    LLM_MAX_CALLS_PER_DAY: int = 200
+    # Price per million tokens, in INR, for cost metering. Set from the provider's price list.
+    LLM_INPUT_COST_PER_MTOK_INR: float = 0
+    LLM_OUTPUT_COST_PER_MTOK_INR: float = 0
+    # Off by default: phone numbers and emails are not sent to the AI provider.
+    LLM_SHARE_CONTACT_DETAILS: bool = False
 
     @property
     def cors_origins(self) -> list[str]:
@@ -66,6 +88,13 @@ class Settings(BaseSettings):
                 raise ValueError("AUTH_COOKIE_SECURE must be true in production")
             if "*" in self.cors_origins:
                 raise ValueError("CORS wildcard origin is not allowed in production")
+            if self.LLM_PROVIDER == "openai_compatible" and (
+                self.LLM_INPUT_COST_PER_MTOK_INR <= 0 or self.LLM_OUTPUT_COST_PER_MTOK_INR <= 0
+            ):
+                raise ValueError(
+                    "Set LLM_INPUT_COST_PER_MTOK_INR and LLM_OUTPUT_COST_PER_MTOK_INR so the "
+                    "AI budget caps can work"
+                )
         return self
 
 

@@ -6,7 +6,8 @@ carries one tenant's context into another request.
 
 Values always come from verified server-side identity, never from request input.
 `service` names a narrow cross-tenant service path (see migration 0003); only
-server code sets it.
+server code sets it. The *_hash / *_key values are server-computed HMACs that let
+an unauthenticated flow (refresh, accept-invite, login throttle) see exactly one row.
 """
 
 from uuid import UUID
@@ -19,7 +20,9 @@ _SET = text(
     " set_config('app.user_id', :user_id, true),"
     " set_config('app.lookup_email', :lookup_email, true),"
     " set_config('app.refresh_token_hash', :refresh_token_hash, true),"
-    " set_config('app.service', :service, true)"
+    " set_config('app.service', :service, true),"
+    " set_config('app.invite_token_hash', :invite_token_hash, true),"
+    " set_config('app.throttle_key', :throttle_key, true)"
 )
 
 
@@ -31,6 +34,8 @@ async def apply_context(
     lookup_email: str | None = None,
     refresh_token_hash: str | None = None,
     service: str | None = None,
+    invite_token_hash: str | None = None,
+    throttle_key: str | None = None,
 ) -> None:
     await session.execute(
         _SET,
@@ -40,5 +45,7 @@ async def apply_context(
             "lookup_email": lookup_email or "",
             "refresh_token_hash": refresh_token_hash or "",
             "service": service or "",
+            "invite_token_hash": invite_token_hash or "",
+            "throttle_key": throttle_key or "",
         },
     )
