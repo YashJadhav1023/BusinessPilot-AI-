@@ -11,6 +11,7 @@ from sqlalchemy import select
 from app.audit import record
 from app.auth.identity import Identity
 from app.auth.service import create_workspace
+from app.common.patch import PatchModel
 from app.db.models import BusinessProfile, Membership, Tenant
 from app.db.session import Database
 from app.deps import get_db, get_identity, require
@@ -36,8 +37,8 @@ class TenantCreate(BaseModel):
     industry: str = Field(default="other", min_length=2, max_length=80)
 
 
-class TenantPatch(BaseModel):
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+class TenantPatch(PatchModel):
+    not_nullable = ("name", "timezone")
     name: str | None = Field(default=None, min_length=2, max_length=160)
     timezone: str | None = Field(default=None, min_length=3, max_length=64)
 

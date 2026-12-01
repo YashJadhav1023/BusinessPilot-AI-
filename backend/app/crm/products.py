@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.audit import record
 from app.auth.identity import Identity
 from app.common.pagination import MAX_LIMIT, page, paginate
+from app.common.patch import PatchModel
 from app.common.search import contains_pattern
 from app.db.models import PriceList, Product, ProductVariant
 from app.db.session import Database
@@ -34,7 +35,8 @@ class ProductCreate(_In):
     attributes: dict[str, Any] = Field(default_factory=dict)
 
 
-class ProductPatch(_In):
+class ProductPatch(PatchModel):
+    not_nullable = ("name", "unit", "attributes", "active")
     sku: str | None = Field(default=None, max_length=64)
     name: str | None = Field(default=None, min_length=2, max_length=160)
     description: str | None = Field(default=None, max_length=4000)
@@ -67,7 +69,8 @@ class VariantCreate(_In):
     attributes: dict[str, Any] = Field(default_factory=dict)
 
 
-class VariantPatch(_In):
+class VariantPatch(PatchModel):
+    not_nullable = ("name", "attributes", "active")
     sku: str | None = Field(default=None, max_length=64)
     name: str | None = Field(default=None, min_length=1, max_length=160)
     attributes: dict[str, Any] | None = None

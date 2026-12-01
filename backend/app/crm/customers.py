@@ -12,6 +12,7 @@ from app.audit import record
 from app.auth.identity import Identity
 from app.common.csv_safe import to_csv
 from app.common.pagination import MAX_LIMIT, page, paginate
+from app.common.patch import PatchModel
 from app.common.search import contains_pattern
 from app.crm.normalize import normalize_email, normalize_phone
 from app.db.models import Contact, Customer
@@ -52,7 +53,8 @@ class CustomerCreate(_In):
     source: str | None = Field(default=None, max_length=80)
 
 
-class CustomerPatch(_In):
+class CustomerPatch(PatchModel):
+    not_nullable = ("company_name",)
     company_name: str | None = Field(default=None, min_length=2, max_length=160)
     contact_name: str | None = Field(default=None, max_length=120)
     phone: str | None = Field(default=None, max_length=32)

@@ -23,6 +23,7 @@ from app.audit import record
 from app.auth.identity import Identity
 from app.common.csv_safe import to_csv
 from app.common.pagination import MAX_LIMIT, page, paginate
+from app.common.patch import PatchModel
 from app.common.search import contains_pattern
 from app.config import Settings
 from app.crm.normalize import company_key, normalize_email, normalize_phone
@@ -72,7 +73,8 @@ class LeadCreate(_In):
     source_reference: str | None = Field(default=None, max_length=200)
 
 
-class LeadPatch(_In):
+class LeadPatch(PatchModel):
+    not_nullable = ("company_name", "status")
     company_name: str | None = Field(default=None, min_length=2, max_length=160)
     contact_name: str | None = Field(default=None, max_length=120)
     phone: str | None = Field(default=None, max_length=32)

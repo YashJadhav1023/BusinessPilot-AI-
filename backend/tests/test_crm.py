@@ -325,3 +325,30 @@ async def test_business_profile_update_validates_pin_codes(
         "/v1/business/profile", json=body | {"serviceable_pin_codes": ["12AB"]}, headers=h
     )
     assert bad.status_code == 422
+
+
+async def test_patch_refuses_null_for_required_fields(
+    client: AsyncClient, tenant_a: Account
+) -> None:
+    h = tenant_a.headers
+    lid = (
+        await client.post("/v1/leads", json={"company_name": "Null Co", "source": "m"}, headers=h)
+    ).json()["lead"]["id"]
+    pid = (await client.post("/v1/products", json={"name": "Null Jar"}, headers=h)).json()["id"]
+    cid = (
+        await client.post("/v1/customers", json={"company_name": "Null Cust"}, headers=h)
+    ).json()["id"]
+    cases = [
+        (f"/v1/leads/{lid}", {"company_name": None}),
+        (f"/v1/leads/{lid}", {"status": None}),
+        (f"/v1/products/{pid}", {"name": None}),
+        (f"/v1/products/{pid}", {"active": None}),
+        (f"/v1/customers/{cid}", {"company_name": None}),
+        (f"/v1/tenants/{tenant_a.tenant_id}", {"name": None}),
+    ]
+    for url, body in cases:
+        r = await client.patch(url, json=body, headers=h)
+        assert r.status_code == 422, (url, body, r.status_code)
+    # Optional fields can still be cleared.
+    r = await client.patch(f"/v1/leads/{lid}", json={"city": None, "notes": None}, headers=h)
+    assert r.status_code == 200 and r.json()["city"] is None
