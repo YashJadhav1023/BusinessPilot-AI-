@@ -1,0 +1,138 @@
+# BusinessPilot production-style stack (blueprint section 6). Nothing is deployed yet.
+# Validate:  docker compose --env-file ../.env -f compose.yaml config
+# Migrate:   docker compose --env-file ../.env -f compose.yaml run --rm migrate
+# The mcp service (Milestone 7) and the FFmpeg media-worker (Milestone 5) are added later.
+name: businesspilot
+
+x-backend: &backend
+  image: businesspilot-backend:local
+  restart: unless-stopped
+  env_file: [../.env]
+  depends_on:
+    postgres: { condition: service_healthy }
+    redis: { condition: service_healthy }
+  networks: [internal]
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      MIGRATOR_DB_USER: ${MIGRATOR_DB_USER}
+      MIGRATOR_DB_PASSWORD: ${MIGRATOR_DB_PASSWORD}
+      APP_DB_USER: ${APP_DB_USER}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD}
+      TZ: ${TZ:-Asia/Kolkata}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./postgres-init/00-run-init.sh:/docker-entrypoint-initdb.d/00-run-init.sh:ro
+      - ./postgres-init/01-create-app-roles.sql:/docker-entrypoint-initdb.d/sql/01-create-app-roles.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks: [internal]
+    shm_size: 256mb
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    # The password reaches redis-server through the environment, not the command line.
+    command: ["sh", "-c", "exec redis-server --appendonly yes --requirepass \"$$REDIS_PASSWORD\""]
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+    volumes:
+      - redis_data:/data
+      - ./redis-healthcheck.sh:/usr/local/bin/redis-healthcheck.sh:ro
+    healthcheck:
+      test: ["CMD", "sh", "/usr/local/bin/redis-healthcheck.sh"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks: [internal]
+
+  # One-off release job: runs Alembic as the migrator role. Not started by `up`.
+  migrate:
+    <<: *backend
+    build:
+      context: ../backend
+      dockerfile: Dockerfile
+    restart: "no"
+    profiles: [release]
+    command: ["alembic", "upgrade", "head"]
+
+  api:
+    <<: *backend
+    build:
+      context: ../backend
+      dockerfile: Dockerfile
+    command: ["uvicorn", "app.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  worker:
+    <<: *backend
+    command: ["celery", "-A", "app.worker.celery_app", "worker", "--loglevel=INFO", "--concurrency=${CELERY_WORKER_CONCURRENCY:-2}", "-Q", "default,leads,ai,social,comments,calendar,messaging"]
+    stop_grace_period: 60s
+
+  # Exactly one Celery Beat instance.
+  scheduler:
+    <<: *backend
+    command: ["celery", "-A", "app.worker.celery_app", "beat", "--loglevel=INFO", "--schedule=/tmp/celerybeat-schedule"]
+
+  web:
+    build:
+      context: ../frontend
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_BASE_URL: https://${API_DOMAIN}/v1
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+    networks: [internal]
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN}
+      API_DOMAIN: ${API_DOMAIN}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on: [web, api]
+    networks: [internal]
+
+  # Optional. Loopback only; reach through an SSH tunnel or VPN.
+  uptime-kuma:
+    image: louislam/uptime-kuma:1
+    restart: unless-stopped
+    profiles: [monitoring]
+    ports:
+      - "127.0.0.1:3001:3001"
+    volumes:
+      - uptime_kuma_data:/app/data
+    networks: [internal]
+
+volumes:
+  postgres_data:
+  redis_data:
+  caddy_data:
+  caddy_config:
+  uptime_kuma_data:
+
+networks:
+  internal:
+    driver: bridge

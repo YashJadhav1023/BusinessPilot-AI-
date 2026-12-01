@@ -1,0 +1,108 @@
+"""FastAPI application factory."""
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+import structlog
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from sqlalchemy import text
+
+from app.auth.routes import router as auth_router
+from app.config import Settings, get_settings
+from app.crm.compliance import router as compliance_router
+from app.crm.customers import router as customers_router
+from app.crm.products import router as products_router
+from app.db.session import Database
+from app.leads.routes import router as leads_router
+from app.tenants.routes import router as tenants_router
+
+log = structlog.get_logger(__name__)
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or get_settings()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        app.state.settings = settings
+        app.state.db = Database(settings.DATABASE_URL)
+        yield
+        await app.state.db.dispose()
+
+    app = FastAPI(
+        title=settings.APP_NAME,
+        version=settings.APP_VERSION,
+        lifespan=lifespan,
+        docs_url=None if settings.is_production else "/docs",
+        redoc_url=None,
+    )
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origins,
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+        allow_headers=["Authorization", "Content-Type", "X-BP-CSRF"],
+    )
+
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next):  # type: ignore[no-untyped-def]
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        return response
+
+    @app.exception_handler(Exception)
+    async def unhandled(request: Request, exc: Exception) -> JSONResponse:
+        # Never return stack traces or internals to callers.
+        log.exception("unhandled_error", path=request.url.path)
+        return JSONResponse({"detail": "Internal server error"}, status_code=500)
+
+    @app.get("/health/live", tags=["health"])
+    async def live() -> dict[str, str]:
+        return {"status": "ok"}
+
+    @app.get("/health/ready", tags=["health"])
+    async def ready(request: Request) -> JSONResponse:
+        checks: dict[str, str] = {}
+        try:
+            async with request.app.state.db.engine.connect() as conn:
+                await conn.execute(text("SELECT 1"))
+            checks["database"] = "ok"
+        except Exception:
+            checks["database"] = "error"
+        if settings.REDIS_URL:
+            try:
+                from redis.asyncio import Redis
+
+                client = Redis.from_url(settings.REDIS_URL, socket_timeout=2)
+                try:
+                    await client.ping()
+                finally:
+                    await client.aclose()
+                checks["redis"] = "ok"
+            except Exception:
+                checks["redis"] = "error"
+        else:
+            checks["redis"] = "not_configured"
+        healthy = all(v != "error" for v in checks.values())
+        return JSONResponse(
+            {"status": "ok" if healthy else "degraded", "checks": checks},
+            status_code=200 if healthy else 503,
+        )
+
+    for router in (
+        auth_router,
+        tenants_router,
+        products_router,
+        customers_router,
+        leads_router,
+        compliance_router,
+    ):
+        app.include_router(router)
+    return app
+
+
+# Run with: uvicorn app.main:create_app --factory  (settings are read at startup, not import)
