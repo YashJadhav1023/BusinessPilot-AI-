@@ -31,6 +31,10 @@ x-runtime-env: &runtime-env
   MAX_IMPORT_BYTES: ${MAX_IMPORT_BYTES:-5242880}
   MAX_IMPORT_ROWS: ${MAX_IMPORT_ROWS:-10000}
   TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY}
+  APP_PUBLIC_URL: ${APP_PUBLIC_URL}
+  # api is reachable only from caddy on the internal network, so trust its X-Forwarded-For;
+  # the login throttle needs the real client IP.
+  FORWARDED_ALLOW_IPS: "*"
   LEAD_SYNC_INTERVAL_SECONDS: ${LEAD_SYNC_INTERVAL_SECONDS:-300}
 
 x-backend: &backend

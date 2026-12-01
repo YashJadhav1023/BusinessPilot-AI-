@@ -20,6 +20,7 @@ from app.db.session import Database
 from app.lead_sources.routes import router as integrations_router
 from app.lead_sources.service import sync_all
 from app.leads.routes import router as leads_router
+from app.tenants.members import router as members_router
 from app.tenants.routes import router as tenants_router
 
 log = structlog.get_logger(__name__)
@@ -128,6 +129,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         leads_router,
         compliance_router,
         integrations_router,
+        members_router,
     ):
         app.include_router(router)
     return app

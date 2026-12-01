@@ -15,6 +15,7 @@ const NAV: { href: string; label: string }[] = [
   { href: "/products", label: "Products" },
   { href: "/profile", label: "Business profile" },
   { href: "/settings/suppressions", label: "Suppressions" },
+  { href: "/settings/team", label: "Team" },
   { href: "/social", label: "Social" },
   { href: "/calendar", label: "Calendar" },
   { href: "/developer", label: "Developer" },

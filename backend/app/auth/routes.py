@@ -11,11 +11,21 @@ Browser session model:
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
-from app.auth import service
+from app.auth import invites, service, throttle
 from app.auth.identity import Identity
-from app.auth.schemas import LoginIn, MembershipOut, MeOut, RegisterIn, SwitchTenantIn, TokenOut
+from app.auth.passwords import MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH
+from app.auth.schemas import (
+    LoginIn,
+    MembershipOut,
+    MeOut,
+    Password,
+    RegisterIn,
+    SwitchTenantIn,
+    TokenOut,
+)
 from app.config import Settings
 from app.db.models import Membership, Tenant, User
 from app.db.session import Database
@@ -81,12 +91,24 @@ async def login(
     db: Database = Depends(get_db),
     settings: Settings = Depends(get_settings_dep),
 ) -> TokenOut:
+    keys = throttle.keys_for(
+        settings, str(data.email), request.client.host if request.client else None
+    )
+    wait = await throttle.seconds_locked(db, keys)
+    if wait:
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            "Too many failed logins. Try again later.",
+            headers={"Retry-After": str(wait)},
+        )
     try:
         tokens = await service.login(
             db, settings, data, user_agent=request.headers.get("user-agent")
         )
     except service.AuthError as exc:
+        await throttle.record_failure(db, keys)
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, str(exc)) from None
+    await throttle.reset(db, keys)
     return _issue(response, settings, tokens)
 
 
@@ -166,3 +188,34 @@ async def me(identity: Identity = Depends(get_identity), db: Database = Depends(
         role=identity.role,
         memberships=[MembershipOut(tenant_id=t, tenant_name=n, role=r) for t, n, r in rows],
     )
+
+
+class AcceptInviteIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    token: str = Field(min_length=10, max_length=200)
+    display_name: str = Field(min_length=1, max_length=120)
+    password: Password = Field(min_length=MIN_PASSWORD_LENGTH, max_length=MAX_PASSWORD_LENGTH)
+
+
+@router.post("/v1/auth/accept-invite", response_model=TokenOut)
+async def accept_invite(
+    data: AcceptInviteIn,
+    request: Request,
+    response: Response,
+    db: Database = Depends(get_db),
+    settings: Settings = Depends(get_settings_dep),
+) -> TokenOut:
+    try:
+        tokens = await invites.accept_invitation(
+            db,
+            settings,
+            data.token,
+            data.display_name,
+            data.password,
+            user_agent=request.headers.get("user-agent"),
+        )
+    except invites.InviteError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from None
+    except service.AuthError as exc:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, str(exc)) from None
+    return _issue(response, settings, tokens)

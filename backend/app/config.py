@@ -31,6 +31,9 @@ class Settings(BaseSettings):
     REFRESH_TOKEN_TTL_SECONDS: int = 2_592_000
     AUTH_COOKIE_SECURE: bool = True
 
+    APP_PUBLIC_URL: str = "http://127.0.0.1:3000"  # used to build invitation links
+    INVITE_TTL_HOURS: int = 72
+
     MAX_IMPORT_BYTES: int = 5 * 1024 * 1024
     MAX_IMPORT_ROWS: int = 10_000
 
