@@ -34,6 +34,15 @@ class Settings(BaseSettings):
     APP_PUBLIC_URL: str = "http://127.0.0.1:3000"  # used to build invitation links
     API_PUBLIC_URL: str = "http://127.0.0.1:8000"  # used to build public enquiry-form links
     FORM_SUBMISSIONS_PER_IP_PER_15MIN: int = 10
+
+    # Google Calendar (Milestone 4). Empty client id = Google connection switched off.
+    GOOGLE_CLIENT_ID: str = ""
+    GOOGLE_CLIENT_SECRET: str = ""
+    GOOGLE_REDIRECT_URI: str = "http://127.0.0.1:8000/v1/integrations/google/callback"
+    GOOGLE_CALENDAR_SCOPES: str = (
+        "https://www.googleapis.com/auth/calendar.events "
+        "https://www.googleapis.com/auth/calendar.freebusy"
+    )
     INVITE_TTL_HOURS: int = 72
 
     MAX_IMPORT_BYTES: int = 5 * 1024 * 1024

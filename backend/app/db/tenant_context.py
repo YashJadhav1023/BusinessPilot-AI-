@@ -23,7 +23,8 @@ _SET = text(
     " set_config('app.service', :service, true),"
     " set_config('app.invite_token_hash', :invite_token_hash, true),"
     " set_config('app.throttle_key', :throttle_key, true),"
-    " set_config('app.form_key', :form_key, true)"
+    " set_config('app.form_key', :form_key, true),"
+    " set_config('app.oauth_state_hash', :oauth_state_hash, true)"
 )
 
 
@@ -38,6 +39,7 @@ async def apply_context(
     invite_token_hash: str | None = None,
     throttle_key: str | None = None,
     form_key: str | None = None,
+    oauth_state_hash: str | None = None,
 ) -> None:
     await session.execute(
         _SET,
@@ -50,5 +52,6 @@ async def apply_context(
             "invite_token_hash": invite_token_hash or "",
             "throttle_key": throttle_key or "",
             "form_key": form_key or "",
+            "oauth_state_hash": oauth_state_hash or "",
         },
     )

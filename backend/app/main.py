@@ -14,6 +14,7 @@ from sqlalchemy import text
 from app.ai.providers import build_provider
 from app.ai.routes import router as ai_router
 from app.auth.routes import router as auth_router
+from app.calendar.routes import router as calendar_router
 from app.config import Settings, get_settings
 from app.crm.compliance import router as compliance_router
 from app.crm.customers import router as customers_router
@@ -136,6 +137,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         members_router,
         ai_router,
         enquiry_forms_router,
+        calendar_router,
     ):
         app.include_router(router)
     return app

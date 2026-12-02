@@ -14,7 +14,33 @@ Branch: `feature/m0-m2-foundation`. Last updated: 2026-12-01.
 | Milestone 1 hardening: staff invites, roles, login throttle | Done |
 | 3. AI service and lead qualification | Done in code; AI is off until the owner picks a provider and key |
 | Website enquiry form (first-party lead source) | Done (branch `feature/enquiry-form`) |
-| 4-8 | Not started |
+| 4. Messaging and Calendar | Part 1 (Google Calendar, meetings) done on `feature/m4-calendar`; WhatsApp and email next |
+| 5-8 | Not started |
+
+## Milestone 4, part 1: Google Calendar and meetings
+
+- [x] Google OAuth Authorization Code + PKCE (S256), `access_type=offline`. State is random,
+      stored as an HMAC in `oauth_states` (10 min, single use, bound to tenant and user);
+      the PKCE verifier is encrypted. Least scopes: `calendar.events`, `calendar.freebusy`.
+- [x] Tokens stored as one AES-GCM blob per tenant; refreshed when expired; a refused refresh
+      marks the connection `error`. Disconnect revokes at Google, then deletes our copy.
+- [x] `/v1/meetings`: create (proposed), edit while proposed, confirm, sync, cancel. A meeting
+      reaches Google only after staff record the confirmation (channel, note, who, when, and a
+      `confirmation_reference`). The Google event id is derived from the meeting id, so a retry
+      or double confirm never makes a second event. Events carry 1 h and 1 day reminders.
+- [x] `/v1/calendar/availability`: busy blocks only, max 31 days, start before end.
+- [x] Fixed: the lead-source scheduler now ignores non-marketplace integrations (Google).
+- [x] Dashboard Calendar page. 12 tests (fake Google).
+- Owner action to switch on: create a Google Cloud OAuth client (free) and set
+  `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`.
+
+OpenQodex review 4 (change `6e86ca5eb151`, separate subagent; no scanner could run on Windows):
+
+| # | Finding | Action |
+|---|---|---|
+| 1 | major: OAuth callback not tied to the browser that started it (an attacker's link opened by a victim stores the victim's calendar in the attacker's workspace) | Fixed: HttpOnly SameSite=Lax cookie set on connect, its HMAC stored (migration 0009) and required at the callback; the starter must still be owner/admin. Test added. |
+| 2 | minor: a cancel during sync left the Google event live | Fixed: the sync result is written under a row lock; if the meeting was cancelled meanwhile, the event is deleted. Test added. |
+| 3 | minor: cancel skipped Google after an insert that timed out but succeeded | Fixed: cancel always deletes the fixed event id after any sync attempt. Test added. |
 
 ## Website enquiry form
 
@@ -163,6 +189,8 @@ No scanner could run on Windows; findings come from the separate reviewer's read
 | `0005_ai_usage` | ai_usage metering for budget caps |
 | `0006_ai_usage_pending` | `pending` status so a call is reserved before it runs |
 | `0007_enquiry_forms` | enquiry_forms with public-key lookup policy |
+| `0008_calendar` | oauth_states, meetings, `google` integration provider |
+| `0009_oauth_browser_binding` | browser binding hash on oauth_states |
 
 Applied to the local dev database (`.localdb`, port 55432). Tested: upgrade to head, downgrade to
 0001, downgrade to base, upgrade to head again. The remaining blueprint 11.1 tables (social,
@@ -172,7 +200,7 @@ integrations, API keys, OAuth, webhooks, outbox, workflow runs) arrive with the 
 
 | Check | Result |
 |---|---|
-| `uv run pytest -q` | 109 passed |
+| `uv run pytest -q` | 124 passed |
 | `uv run ruff check .` / `ruff format --check .` | clean |
 | `uv run mypy app scripts` | no issues (40 files) |
 | `pip-audit` (production deps) | no known vulnerabilities |

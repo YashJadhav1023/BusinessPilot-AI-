@@ -100,8 +100,12 @@ async def sync_integration(
     now = datetime.now(UTC)
     async with db.transaction(tenant_id=tenant_id) as session:
         integration = await session.get(Integration, integration_id, with_for_update=True)
-        if integration is None or integration.status != "connected":
-            return SyncSummary("skipped", message="Integration not found or not connected")
+        if (
+            integration is None
+            or integration.status != "connected"
+            or integration.provider not in PROVIDERS
+        ):
+            return SyncSummary("skipped", message="Integration not found or not a lead source")
         min_gap = timedelta(seconds=settings.LEAD_SYNC_INTERVAL_SECONDS)
         if integration.last_synced_at and now - integration.last_synced_at < min_gap:
             if force:
@@ -163,7 +167,7 @@ async def list_connected(db: Database) -> list[tuple[uuid.UUID, uuid.UUID]]:
         rows = (
             await session.execute(
                 select(Integration.tenant_id, Integration.id).where(
-                    Integration.status == "connected"
+                    Integration.status == "connected", Integration.provider.in_(PROVIDERS)
                 )
             )
         ).all()

@@ -34,6 +34,11 @@ PROVIDER_INFO = {
         "support": "limited: verify with a real account",
         "needs": "TradeIndia seller account (My Inquiry API)",
     },
+    "google": {
+        "label": "Google Calendar",
+        "support": "official Google OAuth (calendar.events, calendar.freebusy)",
+        "needs": "Google account; server needs a Google OAuth client",
+    },
 }
 
 
@@ -169,9 +174,20 @@ async def connect_tradeindia(
 @router.delete("/{integration_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def disconnect(
     integration_id: uuid.UUID,
+    request: Request,
     identity: Identity = Depends(require("integrations:manage")),
     db: Database = Depends(get_db),
+    settings: Settings = Depends(get_settings_dep),
 ) -> Response:
+    async with db.for_identity(identity) as session:
+        found = await session.get(Integration, integration_id)
+        provider = found.provider if found else None
+    if provider == "google":
+        from app.calendar import google_client
+
+        transport = getattr(request.app.state, "google_transport", None)
+        async with httpx.AsyncClient(timeout=10, transport=transport) as http:
+            await google_client.revoke(db, settings, identity.tenant_id, http)
     async with db.for_identity(identity) as session:
         integration = await session.get(Integration, integration_id)
         if integration is None:
