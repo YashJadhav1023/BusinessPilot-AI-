@@ -1,5 +1,10 @@
-import { ComingSoon } from "@/components/ui";
+import { Suspense } from "react";
+import { CalendarPage } from "@/features/calendar/CalendarPage";
 
-export default function CalendarPage() {
-  return <ComingSoon title="Calendar" />;
+export default function Page() {
+  return (
+    <Suspense fallback={null}>
+      <CalendarPage />
+    </Suspense>
+  );
 }

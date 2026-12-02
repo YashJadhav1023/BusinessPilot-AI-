@@ -39,6 +39,7 @@ class Database:
         invite_token_hash: str | None = None,
         throttle_key: str | None = None,
         form_key: str | None = None,
+        oauth_state_hash: str | None = None,
     ) -> AsyncIterator[AsyncSession]:
         """Open one transaction with SET LOCAL RLS context; commit on success."""
         async with self._sessions() as session, session.begin():
@@ -52,6 +53,7 @@ class Database:
                 invite_token_hash=invite_token_hash,
                 throttle_key=throttle_key,
                 form_key=form_key,
+                oauth_state_hash=oauth_state_hash,
             )
             yield session
 
