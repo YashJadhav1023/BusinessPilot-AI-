@@ -339,3 +339,72 @@ async def test_disconnect_revokes_at_google(
     assert any(
         str(r.url).startswith("https://oauth2.googleapis.com/revoke") for r in google.requests
     )
+
+
+async def test_callback_must_come_from_the_browser_that_started(
+    client: AsyncClient, tenant_a: Account, google: FakeGoogle
+) -> None:
+    """Review finding 1: an attacker's connect link, opened by a victim, must not store the
+    victim's Google tokens in the attacker's workspace."""
+    r = await client.post("/v1/integrations/google/connect", headers=tenant_a.headers)
+    state = parse_qs(urlsplit(r.json()["authorization_url"]).query)["state"][0]
+    client.cookies.clear()  # a different browser: no binding cookie
+    cb = await client.get(
+        "/v1/integrations/google/callback", params={"code": "good-code", "state": state}
+    )
+    assert "error=" in cb.headers["location"]
+    assert google.code_verifier_seen is None  # code was never exchanged
+    listed = (await client.get("/v1/integrations", headers=tenant_a.headers)).json()["items"]
+    assert listed == []
+
+
+async def test_cancel_during_sync_leaves_no_event(
+    client: AsyncClient, tenant_a: Account, google: FakeGoogle, app, pg
+) -> None:  # type: ignore[no-untyped-def]
+    """Review finding 2: if the meeting was cancelled while the insert ran, remove the event."""
+    await _connect(client, tenant_a, google)
+    mid = await _meeting(client, tenant_a)
+
+    original = google.__call__
+
+    def cancel_mid_insert(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and str(request.url).endswith("/events"):
+            import psycopg
+
+            with psycopg.connect(pg.url("admin"), autocommit=True) as conn:
+                conn.execute("UPDATE meetings SET status='cancelled' WHERE id=%s", (mid,))
+        return original(request)
+
+    app.state.google_transport = httpx.MockTransport(cancel_mid_insert)
+    r = await client.post(
+        f"/v1/meetings/{mid}/confirm", json={"evidence_channel": "call"}, headers=tenant_a.headers
+    )
+    assert r.json()["status"] == "cancelled"
+    assert google.events == {}
+
+
+async def test_cancel_after_ambiguous_failed_insert_still_deletes(
+    client: AsyncClient,
+    tenant_a: Account,
+    google: FakeGoogle,
+    app,  # type: ignore[no-untyped-def]
+) -> None:
+    """Review finding 3: Google created the event but our request timed out."""
+    await _connect(client, tenant_a, google)
+    mid = await _meeting(client, tenant_a)
+    original = google.__call__
+
+    def created_then_timeout(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and str(request.url).endswith("/events"):
+            original(request)
+            raise httpx.ReadTimeout("timed out")
+        return original(request)
+
+    app.state.google_transport = httpx.MockTransport(created_then_timeout)
+    r = await client.post(
+        f"/v1/meetings/{mid}/confirm", json={"evidence_channel": "call"}, headers=tenant_a.headers
+    )
+    assert r.json()["sync_status"] == "failed" and len(google.events) == 1
+    app.state.google_transport = httpx.MockTransport(google)
+    r = await client.post(f"/v1/meetings/{mid}/cancel", headers=tenant_a.headers)
+    assert r.json()["sync_status"] == "cancelled" and google.events == {}

@@ -429,6 +429,7 @@ class OAuthState(Base):
     )
     provider: Mapped[str] = mapped_column(Text, nullable=False)
     code_verifier_ciphertext: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    browser_binding_hash: Mapped[str] = mapped_column(Text, nullable=False, default="")
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = _created()

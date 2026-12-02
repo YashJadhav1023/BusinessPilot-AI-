@@ -34,6 +34,14 @@ Branch: `feature/m0-m2-foundation`. Last updated: 2026-12-01.
 - Owner action to switch on: create a Google Cloud OAuth client (free) and set
   `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`.
 
+OpenQodex review 4 (change `6e86ca5eb151`, separate subagent; no scanner could run on Windows):
+
+| # | Finding | Action |
+|---|---|---|
+| 1 | major: OAuth callback not tied to the browser that started it (an attacker's link opened by a victim stores the victim's calendar in the attacker's workspace) | Fixed: HttpOnly SameSite=Lax cookie set on connect, its HMAC stored (migration 0009) and required at the callback; the starter must still be owner/admin. Test added. |
+| 2 | minor: a cancel during sync left the Google event live | Fixed: the sync result is written under a row lock; if the meeting was cancelled meanwhile, the event is deleted. Test added. |
+| 3 | minor: cancel skipped Google after an insert that timed out but succeeded | Fixed: cancel always deletes the fixed event id after any sync attempt. Test added. |
+
 ## Website enquiry form
 
 - [x] `/v1/enquiry-forms` (owner/admin): create, list, turn off; each form has a hosted link
@@ -182,6 +190,7 @@ No scanner could run on Windows; findings come from the separate reviewer's read
 | `0006_ai_usage_pending` | `pending` status so a call is reserved before it runs |
 | `0007_enquiry_forms` | enquiry_forms with public-key lookup policy |
 | `0008_calendar` | oauth_states, meetings, `google` integration provider |
+| `0009_oauth_browser_binding` | browser binding hash on oauth_states |
 
 Applied to the local dev database (`.localdb`, port 55432). Tested: upgrade to head, downgrade to
 0001, downgrade to base, upgrade to head again. The remaining blueprint 11.1 tables (social,
@@ -191,7 +200,7 @@ integrations, API keys, OAuth, webhooks, outbox, workflow runs) arrive with the 
 
 | Check | Result |
 |---|---|
-| `uv run pytest -q` | 121 passed |
+| `uv run pytest -q` | 124 passed |
 | `uv run ruff check .` / `ruff format --check .` | clean |
 | `uv run mypy app scripts` | no issues (40 files) |
 | `pip-audit` (production deps) | no known vulnerabilities |

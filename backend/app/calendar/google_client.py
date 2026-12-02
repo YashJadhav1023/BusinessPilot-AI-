@@ -7,6 +7,7 @@ calendar.events (create/cancel our events) and calendar.freebusy (busy blocks on
 
 import base64
 import hashlib
+import hmac
 import json
 import secrets
 import uuid
@@ -19,10 +20,10 @@ import httpx
 import structlog
 from sqlalchemy import select, update
 
-from app.auth.identity import Identity
+from app.auth.identity import ROLE_PERMISSIONS, Identity
 from app.auth.tokens import hash_refresh_token
 from app.config import Settings
-from app.db.models import Integration, Meeting, OAuthState
+from app.db.models import Integration, Meeting, Membership, OAuthState
 from app.db.session import Database
 from app.db.tenant_context import apply_context
 from app.security.crypto import decrypt, encrypt
@@ -55,10 +56,12 @@ def _b64(data: bytes) -> str:
 # ---------------------------------------------------------------- connect
 
 
-async def start_connect(db: Database, settings: Settings, identity: Identity) -> str:
+async def start_connect(db: Database, settings: Settings, identity: Identity) -> tuple[str, str]:
+    """Returns (authorization URL, browser binding value for an HttpOnly cookie)."""
     if not configured(settings):
         raise GoogleError("not_configured", "Google is not set up on this server")
     state = secrets.token_urlsafe(32)
+    binding = secrets.token_urlsafe(32)
     verifier = secrets.token_urlsafe(48)
     challenge = _b64(hashlib.sha256(verifier.encode()).digest())
     async with db.for_identity(identity) as session:
@@ -74,6 +77,7 @@ async def start_connect(db: Database, settings: Settings, identity: Identity) ->
                     tenant_id=identity.tenant_id,
                     provider="oauth_state",
                 ),
+                browser_binding_hash=hash_refresh_token(settings, binding),
                 expires_at=datetime.now(UTC) + STATE_TTL,
             )
         )
@@ -89,20 +93,41 @@ async def start_connect(db: Database, settings: Settings, identity: Identity) ->
         "code_challenge": challenge,
         "code_challenge_method": "S256",
     }
-    return f"{AUTH_URL}?{urlencode(params)}"
+    return f"{AUTH_URL}?{urlencode(params)}", binding
 
 
 async def finish_connect(
-    db: Database, settings: Settings, state: str, code: str, http: httpx.AsyncClient
+    db: Database,
+    settings: Settings,
+    state: str,
+    code: str,
+    binding: str,
+    http: httpx.AsyncClient,
 ) -> uuid.UUID:
-    """Consume the state (single use, unexpired), exchange the code, store tokens."""
+    """Check the browser binding, consume the state (single use, unexpired), check the
+    starter may still manage integrations, then exchange the code and store tokens."""
     state_hash = hash_refresh_token(settings, state)
     async with db.transaction(oauth_state_hash=state_hash) as session:
         row = await session.scalar(select(OAuthState).where(OAuthState.state_hash == state_hash))
         if row is None:
             raise GoogleError("rejected", "Unknown or expired connection request")
+        if not binding or not hmac.compare_digest(
+            row.browser_binding_hash, hash_refresh_token(settings, binding)
+        ):
+            raise GoogleError(
+                "rejected", "Finish connecting in the same browser where you clicked Connect"
+            )
         tenant_id, user_id, blob = row.tenant_id, row.user_id, row.code_verifier_ciphertext
-        await apply_context(session, tenant_id=tenant_id, oauth_state_hash=state_hash)
+        await apply_context(
+            session, tenant_id=tenant_id, user_id=user_id, oauth_state_hash=state_hash
+        )
+        role = await session.scalar(
+            select(Membership.role).where(
+                Membership.tenant_id == tenant_id, Membership.user_id == user_id
+            )
+        )
+        if role not in ROLE_PERMISSIONS["integrations:manage"]:
+            raise GoogleError("rejected", "You can no longer manage this workspace")
         consumed = await session.execute(
             update(OAuthState)
             .where(

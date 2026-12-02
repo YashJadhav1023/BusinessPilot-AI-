@@ -13,7 +13,7 @@ from urllib.parse import urlencode
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import RedirectResponse
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import select
@@ -28,6 +28,9 @@ from app.db.session import Database
 from app.deps import get_db, get_settings_dep, require
 
 router = APIRouter(tags=["calendar"])
+
+BIND_COOKIE = "bp_oauth_bind"
+CALLBACK_PATH = "/v1/integrations/google/callback"
 
 MAX_RANGE = timedelta(days=31)
 
@@ -120,14 +123,25 @@ async def _get(db: Database, identity: Identity, meeting_id: uuid.UUID) -> Meeti
 
 @router.post("/v1/integrations/google/connect")
 async def google_connect(
+    response: Response,
     identity: Identity = Depends(require("integrations:manage")),
     db: Database = Depends(get_db),
     settings: Settings = Depends(get_settings_dep),
 ) -> dict[str, str]:
     try:
-        url = await g.start_connect(db, settings, identity)
+        url, binding = await g.start_connect(db, settings, identity)
     except g.GoogleError as exc:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, exc.message) from None
+    # Ties the callback to this browser. Lax so it rides along on Google's top-level redirect.
+    response.set_cookie(
+        BIND_COOKIE,
+        binding,
+        max_age=int(g.STATE_TTL.total_seconds()),
+        httponly=True,
+        secure=settings.AUTH_COOKIE_SECURE,
+        samesite="lax",
+        path=CALLBACK_PATH,
+    )
     async with db.for_identity(identity) as session:
         await record(
             session, identity, "integration.connect_start", metadata={"provider": "google"}
@@ -145,16 +159,28 @@ async def google_callback(
     settings: Settings = Depends(get_settings_dep),
 ) -> RedirectResponse:
     back = f"{settings.APP_PUBLIC_URL.rstrip('/')}/calendar"
+    binding = request.cookies.get(BIND_COOKIE, "")
+
+    def fail(message: str) -> RedirectResponse:
+        # Keep the binding cookie: a forged callback must not break the real one in progress.
+        return RedirectResponse(f"{back}?{urlencode({'error': message})}", status_code=302)
+
     if error or not state or not code:
-        return RedirectResponse(
-            f"{back}?{urlencode({'error': 'Google sign-in was cancelled'})}", status_code=302
-        )
+        return fail("Google sign-in was cancelled")
     try:
         async with _http(request) as http:
-            await g.finish_connect(db, settings, state, code, http)
+            await g.finish_connect(db, settings, state, code, binding, http)
     except g.GoogleError as exc:
-        return RedirectResponse(f"{back}?{urlencode({'error': exc.message})}", status_code=302)
-    return RedirectResponse(f"{back}?connected=google", status_code=302)
+        return fail(exc.message)
+    done = RedirectResponse(f"{back}?connected=google", status_code=302)
+    done.delete_cookie(
+        BIND_COOKIE,
+        path=CALLBACK_PATH,
+        httponly=True,
+        secure=settings.AUTH_COOKIE_SECURE,
+        samesite="lax",
+    )
+    return done
 
 
 # ---------------------------------------------------------------- availability
@@ -212,13 +238,32 @@ async def _sync(
             except g.GoogleError as exc:
                 sync_status, sync_error = "failed", exc.message
     async with db.for_identity(identity) as session:
-        row = await session.get(Meeting, meeting_id)
+        row = await session.get(Meeting, meeting_id, with_for_update=True)
         if row is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Meeting not found")
-        row.sync_status, row.sync_error, row.google_event_id = sync_status, sync_error, event_id
-        await session.flush()
-        await session.refresh(row)
-    return row
+        cancelled_meanwhile = row.status != "confirmed"
+        if not cancelled_meanwhile:
+            row.sync_status, row.sync_error, row.google_event_id = sync_status, sync_error, event_id
+    if cancelled_meanwhile and sync_status in ("synced", "failed"):
+        # A cancel landed while we were talking to Google: remove what we may have created
+        # (review finding 2). The event id is fixed per meeting.
+        removed, err = "cancelled", None
+        async with _http(request) as http:
+            try:
+                token = await g.access_token(db, settings, identity.tenant_id, http)
+                if token:
+                    await g.delete_event(http, token, event_id or g.event_id_for(meeting_id))
+            except g.GoogleError as exc:
+                removed, err = "cancel_failed", exc.message
+        async with db.for_identity(identity) as session:
+            row = await session.get(Meeting, meeting_id)
+            if row is not None:
+                row.sync_status, row.sync_error = removed, err
+    async with db.for_identity(identity) as session:
+        fresh = await session.get(Meeting, meeting_id)
+    if fresh is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Meeting not found")
+    return fresh
 
 
 @router.get("/v1/meetings", response_model=Items[MeetingOut])
@@ -354,12 +399,14 @@ async def cancel_meeting(
 ) -> Meeting:
     m = await _get(db, identity, meeting_id)
     sync_status, sync_error = m.sync_status, None
-    if m.google_event_id and m.sync_status in ("synced", "cancel_failed"):
+    # Any sync attempt may have created the event (a "failed" insert can still have reached
+    # Google), and its id is fixed per meeting, so always try to delete it (finding 3).
+    if m.status == "confirmed" and m.sync_status in ("synced", "failed", "cancel_failed"):
         async with _http(request) as http:
             try:
                 token = await g.access_token(db, settings, identity.tenant_id, http)
                 if token:
-                    await g.delete_event(http, token, m.google_event_id)
+                    await g.delete_event(http, token, m.google_event_id or g.event_id_for(m.id))
                     sync_status = "cancelled"
                 else:
                     sync_status, sync_error = "cancel_failed", "Google is not connected"
