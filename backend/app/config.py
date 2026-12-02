@@ -32,6 +32,8 @@ class Settings(BaseSettings):
     AUTH_COOKIE_SECURE: bool = True
 
     APP_PUBLIC_URL: str = "http://127.0.0.1:3000"  # used to build invitation links
+    API_PUBLIC_URL: str = "http://127.0.0.1:8000"  # used to build public enquiry-form links
+    FORM_SUBMISSIONS_PER_IP_PER_15MIN: int = 10
     INVITE_TTL_HOURS: int = 72
 
     MAX_IMPORT_BYTES: int = 5 * 1024 * 1024

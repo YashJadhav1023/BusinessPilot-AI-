@@ -399,3 +399,19 @@ class AIUsage(Base):
     cost_inr: Mapped[Decimal] = mapped_column(Numeric(12, 4), nullable=False, default=0)
     status: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[datetime] = _created()
+
+
+# ---------------------------------------------------------------- website enquiry forms
+
+
+class EnquiryForm(Base):
+    __tablename__ = "enquiry_forms"
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    tenant_id: Mapped[uuid.UUID] = _tenant_fk()
+    public_key: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    thank_you_url: Mapped[str | None] = mapped_column(Text)
+    active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    submissions: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = _created()
+    updated_at: Mapped[datetime] = _updated()

@@ -13,7 +13,31 @@ Branch: `feature/m0-m2-foundation`. Last updated: 2026-12-01.
 | Extra (owner request): marketplace lead sources | IndiaMART done (official Pull API); TradeIndia limited until tested with a real account |
 | Milestone 1 hardening: staff invites, roles, login throttle | Done |
 | 3. AI service and lead qualification | Done in code; AI is off until the owner picks a provider and key |
+| Website enquiry form (first-party lead source) | Done (branch `feature/enquiry-form`) |
 | 4-8 | Not started |
+
+## Website enquiry form
+
+- [x] `/v1/enquiry-forms` (owner/admin): create, list, turn off; each form has a hosted link
+      and HTML to paste into the owner's website.
+- [x] Public `GET/POST /v1/public/enquiry/{key}` (no login): found only by its public key
+      (RLS policy `enquiry_forms_public_key_lookup`, active forms only), then runs in that
+      form's tenant context. Submissions go through `create_lead()` (dedupe, suppression);
+      a repeat enquiry adds a note to the existing lead.
+- [x] Consent recorded only when the visitor ticks WhatsApp/email boxes, with the form as evidence.
+- [x] Spam: hidden honeypot field, 10 submissions per IP per form per 15 minutes, length limits,
+      phone or email required. Page sends a strict CSP and escapes all text.
+- [x] Optional redirect to the owner's thank-you page (http/https URLs only). 11 tests.
+
+OpenQodex review 3 (change `16b8a5f7e2d7`, separate subagent; no scanner could run on Windows):
+
+| # | Finding | Action |
+|---|---|---|
+| 1 | major: a visitor matching an existing lead by company+city could grant WhatsApp consent for that lead's real number | Fixed: consent is saved only when the lead holds the exact phone/email the visitor typed; the visitor's details go on the lead's timeline instead. Test added. |
+| 2 | minor: `PATCH {"active": null}` gave 500 | Fixed: 422 via `PatchModel`. |
+| 3 | possible: single opt-in; anyone can tick consent for someone else's number | Accepted for now: double opt-in (confirm by WhatsApp reply) comes with Milestone 4 messaging. |
+| 4 | possible: unknown form keys wrote throttle rows | Fixed: the key is checked before anything is written. |
+| 5 | possible: submission counter lost updates | Fixed: atomic SQL increment. |
 
 ## Milestone 1 hardening (branch `feature/m1-hardening-m3-ai`)
 
@@ -138,6 +162,7 @@ No scanner could run on Windows; findings come from the separate reviewer's read
 | `0004_invites_throttle` | invitations (token-hash lookup), login_throttle |
 | `0005_ai_usage` | ai_usage metering for budget caps |
 | `0006_ai_usage_pending` | `pending` status so a call is reserved before it runs |
+| `0007_enquiry_forms` | enquiry_forms with public-key lookup policy |
 
 Applied to the local dev database (`.localdb`, port 55432). Tested: upgrade to head, downgrade to
 0001, downgrade to base, upgrade to head again. The remaining blueprint 11.1 tables (social,
@@ -147,7 +172,7 @@ integrations, API keys, OAuth, webhooks, outbox, workflow runs) arrive with the 
 
 | Check | Result |
 |---|---|
-| `uv run pytest -q` | 98 passed |
+| `uv run pytest -q` | 109 passed |
 | `uv run ruff check .` / `ruff format --check .` | clean |
 | `uv run mypy app scripts` | no issues (40 files) |
 | `pip-audit` (production deps) | no known vulnerabilities |

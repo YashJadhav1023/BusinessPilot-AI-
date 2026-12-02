@@ -21,6 +21,7 @@ from app.crm.products import router as products_router
 from app.db.session import Database
 from app.lead_sources.routes import router as integrations_router
 from app.lead_sources.service import sync_all
+from app.leads.enquiry_forms import router as enquiry_forms_router
 from app.leads.routes import router as leads_router
 from app.tenants.members import router as members_router
 from app.tenants.routes import router as tenants_router
@@ -134,6 +135,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         integrations_router,
         members_router,
         ai_router,
+        enquiry_forms_router,
     ):
         app.include_router(router)
     return app
